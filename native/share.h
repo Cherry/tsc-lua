@@ -132,11 +132,13 @@ static int share_file(size_t size) {
 	fd = (int)syscall(SYS_memfd_create, "tsc-lua", 1u /* MFD_CLOEXEC */);
 #endif
 #else
-	char name[32];
-	snprintf(name, sizeof(name), "/tsc-lua-%ld", (long)getpid());
-	fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
+	/* Not shm_open: macOS refuses to map its memory as copy on write, which share_own needs. */
+	const char *dir = getenv("TMPDIR");
+	char name[1024];
+	snprintf(name, sizeof(name), "%s/tsc-lua-XXXXXX", dir != NULL ? dir : "/tmp");
+	fd = mkstemp(name);
 	if (fd >= 0) {
-		shm_unlink(name);
+		unlink(name);
 	}
 #endif
 	if (fd >= 0 && ftruncate(fd, (off_t)size) != 0) {
