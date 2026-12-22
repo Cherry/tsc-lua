@@ -144,13 +144,37 @@ generic types: `P.Map(T, U, xs, f)`, `P.OrderedMap__Set(K, V, m, k, v)`.
   `rt.runmain` drives it. Channels, `select`, and `sync` primitives park and wake goroutines.
 - `os.Exit` raises `rt.ExitError`, handled at the top level.
 
+## Parsing in copies of the process
+
+Go parses and binds files on several threads. Here the process is copied before it reads the
+first file (`runtime/natives/ts/parsecopies.lua`), and the copies parse and bind while the
+original resolves imports and decides which files the program needs:
+
+- Each copy has a region of address space that is shared memory, mapped before the copies are
+  made and so at the same address in every process (`native/share.h`). A copy allocates only in
+  its region (`vendor/luajit/src/lj_region.c`) and never collects. A syntax tree therefore refers
+  to its own region or to what existed before the copies were made, and both are at the same
+  address in the original, which uses the tree where it is.
+- Only strings need work, because each process interns its own. Adopting a file walks its tables
+  once, replaces each string with the original's, and rechains hash parts keyed by strings (a
+  string's place depends on its id). Everything adopted is marked old, so no collection visits it.
+- A tree that refers to something else a copy made, such as a function or a metatable, cannot
+  be shared. The original parses that file itself, as it does the files of a copy that crashed.
+- `compilerHost.GetSourceFile` posts a job and parks its goroutine. When every goroutine waits,
+  the scheduler calls `rt.idle`, which adopts the files that are done.
+- Ids the binder hands out must differ between processes, so each copy counts from its own base.
+- Once the copies have ended, their regions are mapped again as copy on write, since the checker
+  writes to syntax trees and the copies made for checking must not see each other's writes.
+- This also serves compilations that emit or are incremental, which check in one process. It
+  can happen once in a process, so `-b` and `--watch` do not use it.
+
 ## Checking in copies of the process
 
 Go checks a program's files on several threads. Lua has one, so a plain `--noEmit` compilation
 shares the checking with copies of the process (`runtime/natives/ts/checkcopies.lua`, hooked in
 by the `compiler` and `execute` patches):
 
-- The program is parsed and bound once, with a single checker (`--checkers` is set to 1). The
+- The program is built once, with a single checker (`--checkers` is set to 1). The
   process is then copied with `tscnative.fork`: `fork` where it exists, `RtlCloneUserProcess`
   on Windows. A copy shares all the memory of the original until either writes to it, so it
   starts with the whole program, the checker and the compiled traces, at no cost.
@@ -158,6 +182,13 @@ by the `compiler` and `execute` patches):
   original checks the first run and each copy one of the others, carrying on from the same
   checker. Consecutive files matter: neighbours import each other, so a process that checks
   neighbours repeats less of the type resolution the other processes also need.
+- Every process takes its files in the program's order, as each checker in Go does, because a
+  diagnostic can depend on what was checked before it. Two processes checking a run from both
+  ends until they met was up to 12% faster, but going backwards lost and added errors in
+  TypeScript's own test cases.
+- Windows happily runs two busy processes on both threads of one core while other cores are
+  idle. So with enough cores for every process, `tscnative.spread` keeps them to one thread of
+  each core. Linux and macOS spread processes over cores by themselves.
 - A copy writes what it found to a file (a Lua literal per line: each file's diagnostics and
   declaration diagnostics, and the checker's global diagnostics and counters) and exits with
   `tscnative.exit`, without flushing anything it inherited. The original reads the files.
@@ -174,9 +205,9 @@ by the `compiler` and `execute` patches):
   process. Copies are not tried under ARM64 emulation on Windows.
 - Whatever no copy reported is checked by the original afterwards, so a copy that crashed, was
   killed, stopped early or wrote something unreadable only costs time.
-- Copies are not used when the compilation emits, is incremental, watches, builds (`-b`),
+- Checking is not shared when the compilation emits, is incremental, watches, builds (`-b`),
   traces, is single threaded or names `--checkers`, when a profiler is running, or when
-  `TSCLUA_CHECK_PROCESSES=1`. `TSCLUA_CHECK_DEBUG=1` reports what each process did.
+  `TSCLUA_CHECK_PROCESSES=1` (which also turns off parsing in copies). `TSCLUA_CHECK_DEBUG=1` reports what each process did.
 - A copy never outlives the original: on Windows the copies are in a job object that ends with
   it, elsewhere a thread in each copy watches for its exit. On Windows a copy is not known to
   the Windows subsystem, so it must not use the console or start threads.
@@ -200,6 +231,13 @@ everything that exists old without freeing anything, and sets the new size.
 - Garbage that was already old stays. A compilation promotes little that dies later (tRPC's
   heap ends 4% larger than after a full collection), but a long-running process should not
   use this mode. `TSCLUA_GC_YOUNG=<megabytes>` turns it on from the start, for testing it.
+
+### Small blocks
+
+LuaJIT passes the size of a block when it frees it, so in the LuaJIT in `vendor/` blocks of up
+to 1 KB have no header (`lj_alloc.c`): each size has a list of free blocks, and new ones are cut
+from 256 KB chunks. They are most of what a compilation allocates, and without headers more of
+them fit in the cache. A chunk is never handed back before the Lua state is closed.
 
 ## Natives
 

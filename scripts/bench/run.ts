@@ -70,7 +70,7 @@ function tools(config: string): Record<string, Tool | undefined> {
 		'tsc-rs-fast': binTool('tsc-rs', 'tsc-rs', [...flags, '--fast']),
 		'tsrs': binTool('tsrs', 'tsrs', flags),
 		'tsc-ts': binTool('tsc-ts', 'tsc-ts', flags),
-		'bun': { command: 'bun', args: ['check', '-p', config, '--noEmit', '--incremental', 'false', '--no-pretty', '--all'] },
+		'bun': { command: path.join(work, 'node_modules', 'bun', 'bin', 'bun.exe'), args: ['check', '-p', config, '--noEmit', '--incremental', 'false', '--no-pretty', '--all'] },
 		'tsc-lua': { command: path.join(root, 'build', 'bin', `tsc-lua${exe}`), args: flags, slow: true },
 		// The same executable checking in one process.
 		'tsc-lua-1': { command: path.join(root, 'build', 'bin', `tsc-lua${exe}`), args: flags, slow: true, env: { TSCLUA_CHECK_PROCESSES: '1' } },

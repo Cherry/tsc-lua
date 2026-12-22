@@ -234,6 +234,16 @@ LUA_API int (lua_gc) (lua_State *L, int what, int data);
 
 
 /*
+** tsc-lua: tables made by copies of the process, see lj_region.c
+*/
+LUA_API void (lua_regionset) (lua_State *L, void *base, size_t stride, int count);
+LUA_API void (lua_regionenter) (lua_State *L, int i, int (*commit)(void *, size_t));
+LUA_API size_t (lua_regionused) (lua_State *L);
+LUA_API int (lua_regionadopt) (lua_State *L, const void *root);
+LUA_API void (lua_regiondone) (lua_State *L);
+
+
+/*
 ** miscellaneous functions
 */
 

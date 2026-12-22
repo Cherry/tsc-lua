@@ -560,6 +560,43 @@ TValue *lj_tab_set(lua_State *L, GCtab *t, cTValue *key)
   return lj_tab_newkey(L, t, key);
 }
 
+/* tsc-lua: put every node where its key belongs after keys were replaced. */
+void lj_tab_rechain(lua_State *L, GCtab *t)
+{
+  Node *node = noderef(t->node);
+  MSize i, size = t->hmask+1;
+  Node *old = lj_mem_newvec(L, size, Node);
+  memcpy(old, node, size*sizeof(Node));
+  clearhpart(t);
+  setfreetop(t, node, &node[size]);
+  for (i = 0; i < size; i++) {
+    Node *n;
+    if (tvisnil(&old[i].val)) continue;
+    n = hashkey(t, &old[i].key);
+    if (!tvisnil(&n->val)) {
+      Node *collide = hashkey(t, &n->key), *freenode = getfreetop(t, node);
+      do { freenode--; } while (!tvisnil(&freenode->key));
+      setfreetop(t, node, freenode);
+      if (collide != n) {  /* Move the colliding node out of its way. */
+	while (noderef(collide->next) != n)
+	  collide = nextnode(collide);
+	setmref(collide->next, freenode);
+	freenode->val = n->val;
+	freenode->key = n->key;
+	freenode->next = n->next;
+	setmref(n->next, NULL);
+      } else {
+	setmrefr(freenode->next, n->next);
+	setmref(n->next, freenode);
+	n = freenode;
+      }
+    }
+    n->key = old[i].key;
+    n->val = old[i].val;
+  }
+  lj_mem_freevec(G(L), old, size, Node);
+}
+
 /* -- Table traversal ----------------------------------------------------- */
 
 /* Table traversal indexes:

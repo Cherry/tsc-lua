@@ -430,6 +430,8 @@ function W.install(P)
 		local pool = p[POOL]
 		local list
 		if pool ~= nil and whole then
+			-- Making a checker merges the globals of files that must already be bound.
+			P.Program__bindSourceFiles(p, ctx)
 			P.checkerPool__createCheckers(pool)
 			list = pool[CHECKERS]
 		end
@@ -513,7 +515,14 @@ function W.install(P)
 	counted('Program__InstantiationCount', 'i')
 end
 
--- How many processes may check a compilation with this configuration; 1 means no copies.
+local function configured(config, name)
+	local core, tsoptions = package.loaded['ts.core'], package.loaded['ts.tsoptions']
+	return tsoptions.ParsedCommandLine__CompilerOptions(config)[rt.fieldkey(core.CompilerOptions, name)]
+end
+
+local YES = 2 -- core.TSTrue
+
+-- How many processes may work on a compilation with this configuration; 1 means no copies.
 local function processCount(config, testing)
 	local limit = tonumber(os.getenv('TSCLUA_CHECK_PROCESSES') or '')
 	if testing ~= nil or not W.supported or (limit ~= nil and limit < 2) then
@@ -523,24 +532,23 @@ local function processCount(config, testing)
 	if os.getenv('TSCLUA_PROFILE') or os.getenv('TSCLUA_MEMLOG') or os.getenv('TSCLUA_HEAPCENSUS') then
 		return 1
 	end
-	local core, tsoptions = package.loaded['ts.core'], package.loaded['ts.tsoptions']
-	local options = tsoptions.ParsedCommandLine__CompilerOptions(config)
-	local function option(name)
-		return options[rt.fieldkey(core.CompilerOptions, name)]
-	end
-	local yes = 2 -- core.TSTrue
-	-- Emit needs every file's checker in one process, and the other modes have their own output.
-	if option('NoEmit') ~= yes or option('NoCheck') == yes or option('ListFilesOnly') == yes or option('SingleThreaded') == yes then
-		return 1
-	end
-	if option('GenerateTrace') ~= '' or rt.len(tsoptions.ParsedCommandLine__ContentMappers(config)) > 0 then
-		return 1
-	end
-	-- An explicit --checkers asks for that many independent checkers, as Go would run them.
-	if option('Checkers') ~= nil then
+	if configured(config, 'SingleThreaded') == YES or configured(config, 'GenerateTrace') ~= '' then
 		return 1
 	end
 	return math.min(native.cpucount(), 8, limit or math.huge)
+end
+
+-- Whether the copies can share the checking and not only the parsing.
+local function sharesChecking(config)
+	-- Emit needs every file's checker in one process, and the other modes have their own output.
+	if configured(config, 'NoEmit') ~= YES or configured(config, 'NoCheck') == YES or configured(config, 'ListFilesOnly') == YES then
+		return false
+	end
+	if rt.len(package.loaded['ts.tsoptions'].ParsedCommandLine__ContentMappers(config)) > 0 then
+		return false
+	end
+	-- An explicit --checkers asks for that many independent checkers, as Go would run them.
+	return configured(config, 'Checkers') == nil
 end
 
 -- Whether a copy of this process can run here: one is made that allocates, writes a file and
@@ -593,8 +601,8 @@ function W.collectYoung(testing)
 	return testing == nil and pcall(collectgarbage, 'young', nursery * 1024)
 end
 
--- Called before a plain (not incremental, not watching) compilation builds its program.
-function W.begin(config, testing)
+-- Called before a compilation that is not watching builds its program.
+function W.begin(config, testing, incremental)
 	session = nil
 	-- Copies share memory only while collections leave old objects alone.
 	if not W.collectYoung(testing) then
@@ -602,6 +610,15 @@ function W.begin(config, testing)
 	end
 	local count = processCount(config, testing)
 	if count < 2 or not copiesWork() then
+		return
+	end
+	-- Elsewhere the scheduler does this by itself.
+	if native.spread ~= nil then
+		native.spread(count)
+	end
+	local parsecopies = require('ts.parsecopies')
+	if incremental or not sharesChecking(config) then
+		parsecopies.begin(count, nursery * 1024, trace)
 		return
 	end
 	-- One checker, which the copies of this process carry on from.
@@ -613,9 +630,12 @@ function W.begin(config, testing)
 	-- copy then fills, unsharing those pages. So nothing is collected while the program is
 	-- built, unless the heap outgrows a quarter of the memory that was free.
 	local available = native.memory()
+	local building = nursery * 1024
 	if available ~= nil then
-		collectgarbage('young', math.max(nursery * 1024, available / 4 / 1024))
+		building = math.max(building, available / 4 / 1024)
 	end
+	collectgarbage('young', building)
+	parsecopies.begin(count, building, trace)
 end
 
 -- Called when the compilation is over: copies whose results were never read are stopped.

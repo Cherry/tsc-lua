@@ -8,6 +8,8 @@ import { binaryName, fallbackBinaryPath, platformPackage } from './platform.js';
 import { extractFileFromTarball } from './tarball.js';
 
 const require = createRequire(import.meta.url);
+// A JSON import would pull package.json into the build's rootDir, and Node 20.0 to 20.9 lack import attributes.
+// eslint-disable-next-line unicorn/prefer-json-import
 const packageJson = require('../package.json') as { version: string; };
 
 function binaryWorks(binary: string): boolean {

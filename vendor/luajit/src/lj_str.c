@@ -12,6 +12,7 @@
 #include "lj_str.h"
 #include "lj_char.h"
 #include "lj_prng.h"
+#include "lj_region.h"
 
 /* -- String helpers ------------------------------------------------------ */
 
@@ -285,7 +286,8 @@ static GCstr *lj_str_alloc(lua_State *L, const char *str, MSize len,
 #ifndef STRID_RESEED_INTERVAL
   s->sid = g->str.id++;
 #elif STRID_RESEED_INTERVAL
-  if (!g->str.idreseed--) {
+  /* tsc-lua: strings of a copy are numbered, for lj_region.c to find them by. */
+  if (!lj_region_inside && !g->str.idreseed--) {
     uint64_t r = lj_prng_u64(&g->prng);
     g->str.id = (StrID)r;
     g->str.idreseed = (uint8_t)(r >> (64 - STRID_RESEED_INTERVAL));
