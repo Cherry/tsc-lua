@@ -31,6 +31,7 @@
 #include "lj_def.h"
 #include "lj_arch.h"
 #include "lj_alloc.h"
+#include "lj_region.h"
 #include "lj_prng.h"
 
 #ifndef LUAJIT_USE_SYSMALLOC
@@ -527,6 +528,12 @@ typedef struct malloc_segment *msegmentptr;
 #define MAX_SMALL_SIZE		(MIN_LARGE_SIZE - SIZE_T_ONE)
 #define MAX_SMALL_REQUEST  (MAX_SMALL_SIZE - CHUNK_ALIGN_MASK - CHUNK_OVERHEAD)
 
+/* tsc-lua: blocks up to SMALL_MAX bytes, see small_malloc(). */
+#define SMALL_MAX	1024
+#define SMALL_CHUNK	((size_t)256 << 10)
+
+typedef struct SmallBlock { struct SmallBlock *next; } SmallBlock;
+
 struct malloc_state {
   binmap_t   smallmap;
   binmap_t   treemap;
@@ -540,6 +547,9 @@ struct malloc_state {
   tbinptr    treebins[NTREEBINS];
   msegment   seg;
   PRNGState  *prng;
+  char       *smalltop;
+  size_t     smallleft;
+  SmallBlock *smallbin[(SMALL_MAX>>3)+1];
 };
 
 typedef struct malloc_state *mstate;
@@ -1266,6 +1276,58 @@ void lj_alloc_destroy(void *msp)
   }
 }
 
+/* -- Small blocks ---------------------------------------------------------- */
+
+/*
+** tsc-lua: LuaJIT passes the size of a block when it frees it, so small blocks
+** need no header and no search: each size has a list of free ones, and new
+** ones are cut from a chunk. That is most of what a compilation allocates, and
+** without headers more of it fits in the cache.
+*/
+
+#define small_round(n)	(((n) + 7) & ~(size_t)7)
+
+static LJ_NOINLINE void *small_refill(mstate m, size_t size);
+static LJ_NOINLINE void *lj_alloc_malloc(void *msp, size_t nsize);
+
+static LJ_AINLINE void small_free(mstate m, void *ptr, size_t size)
+{
+  SmallBlock *b = (SmallBlock *)ptr;
+  SmallBlock **bin = &m->smallbin[small_round(size) >> 3];
+  b->next = *bin;
+  *bin = b;
+}
+
+static LJ_AINLINE void *small_malloc(mstate m, size_t size)
+{
+  SmallBlock **bin;
+  SmallBlock *b;
+  size = small_round(size);
+  bin = &m->smallbin[size >> 3];
+  b = *bin;
+  if (b) {
+    *bin = b->next;
+    return b;
+  }
+  if (LJ_UNLIKELY(size > m->smallleft))
+    return small_refill(m, size);
+  b = (SmallBlock *)m->smalltop;
+  m->smalltop += size;
+  m->smallleft -= size;
+  return b;
+}
+
+static LJ_NOINLINE void *small_refill(mstate m, size_t size)
+{
+  char *p = (char *)lj_alloc_malloc(m, SMALL_CHUNK);
+  if (p == NULL) return NULL;
+  if (m->smallleft)
+    small_free(m, m->smalltop, m->smallleft);
+  m->smalltop = p + size;
+  m->smallleft = SMALL_CHUNK - size;
+  return p;
+}
+
 static LJ_NOINLINE void *lj_alloc_malloc(void *msp, size_t nsize)
 {
   mstate ms = (mstate)msp;
@@ -1472,13 +1534,31 @@ static LJ_NOINLINE void *lj_alloc_realloc(void *msp, void *ptr, size_t nsize)
 
 void *lj_alloc_f(void *msp, void *ptr, size_t osize, size_t nsize)
 {
-  (void)osize;
-  if (nsize == 0) {
-    return lj_alloc_free(msp, ptr);
-  } else if (ptr == NULL) {
-    return lj_alloc_malloc(msp, nsize);
-  } else {
+  /* tsc-lua: memory in a region belongs to no mspace, so it is never reused. */
+  if (LJ_UNLIKELY(ptr != NULL && lj_region_has(ptr))) {
+    void *p = nsize ? lj_alloc_f(msp, NULL, 0, nsize) : NULL;
+    if (p) memcpy(p, ptr, osize < nsize ? osize : nsize);
+    return p;
+  }
+  if (ptr == NULL) {
+    return nsize <= SMALL_MAX ? small_malloc(msp, nsize) :
+				lj_alloc_malloc(msp, nsize);
+  } else if (nsize == 0) {
+    if (osize > SMALL_MAX)
+      return lj_alloc_free(msp, ptr);
+    small_free(msp, ptr, osize);
+    return NULL;
+  } else if (osize > SMALL_MAX && nsize > SMALL_MAX) {
     return lj_alloc_realloc(msp, ptr, nsize);
+  } else if (small_round(osize) == small_round(nsize)) {
+    return ptr;
+  } else {
+    void *p = lj_alloc_f(msp, NULL, 0, nsize);
+    if (p) {
+      memcpy(p, ptr, osize < nsize ? osize : nsize);
+      lj_alloc_f(msp, ptr, osize, 0);
+    }
+    return p;
   }
 }
 

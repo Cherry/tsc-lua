@@ -3403,7 +3403,8 @@ function rt.runmain(f, ...)
 	while true do
 		local g = dequeue()
 		if g == nil then
-			if not runTimers(true) then
+			-- rt.idle, if set, waits for work done outside this process.
+			if not (rt.idle and rt.idle()) and not runTimers(true) then
 				io.stderr:write('fatal error: all goroutines are asleep - deadlock!\n')
 				for pg in pairs(parked) do
 					io.stderr:write('\n', debug.traceback(pg.co, 'goroutine (blocked):'), '\n')

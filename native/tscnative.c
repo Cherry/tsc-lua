@@ -497,6 +497,31 @@ static int l_cpucount(lua_State *L) {
 }
 
 /*
+ * spread(count) keeps this process and its later copies off the second thread of each core, when
+ * there are cores enough for count of them. Windows runs busy processes on both threads of one
+ * core while others are idle, which made checking 10% slower.
+ */
+static int l_spread(lua_State *L) {
+	SYSTEM_LOGICAL_PROCESSOR_INFORMATION info[256];
+	DWORD size = sizeof(info);
+	DWORD_PTR allowed, system, mask = 0;
+	int cores = 0;
+	if (GetProcessAffinityMask(GetCurrentProcess(), &allowed, &system) && GetLogicalProcessorInformation(info, &size)) {
+		for (DWORD i = 0; i < size / sizeof(info[0]); i++) {
+			DWORD_PTR threads = info[i].ProcessorMask & allowed;
+			if (info[i].Relationship == RelationProcessorCore && threads != 0) {
+				mask |= threads & (~threads + 1);
+				cores++;
+			}
+		}
+		if (cores >= luaL_checkinteger(L, 1)) {
+			SetProcessAffinityMask(GetCurrentProcess(), mask);
+		}
+	}
+	return 0;
+}
+
+/*
  * memory() returns the physical memory that is available and the total, in bytes, or nil. On
  * Windows a third result is the commit charge still available: fork needs this process's
  * memory committed again for every copy, although the copies share it until they write.
@@ -1129,6 +1154,8 @@ static int l_setmemlimit(lua_State *L) {
 	return 0;
 }
 
+#include "share.h"
+
 static int l_stat(lua_State *L) {
 	return do_stat(L, 1);
 }
@@ -1157,6 +1184,9 @@ static const luaL_Reg funcs[] = {
 	{"symlink", l_symlink},
 	{"utimes", l_utimes},
 	{"cpucount", l_cpucount},
+#ifdef _WIN32
+	{"spread", l_spread},
+#endif
 	{"memory", l_memory},
 	{"fork", l_fork},
 	{"exit", l_exit},
@@ -1167,6 +1197,15 @@ static const luaL_Reg funcs[] = {
 	{"enablevt", l_enablevt},
 	{"setbinary", l_setbinary},
 	{"setmemlimit", l_setmemlimit},
+	{"share", l_share},
+	{"work", l_work},
+	{"post", l_post},
+	{"take", l_take},
+	{"finish", l_finish},
+	{"finished", l_finished},
+	{"taker", l_taker},
+	{"close", l_close},
+	{"own", l_own},
 #ifdef _WIN32
 	{"open", l_open},
 #endif

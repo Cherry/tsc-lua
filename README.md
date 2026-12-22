@@ -15,11 +15,11 @@ This is a for-fun project. It is much slower than the Go compiler; see [Benchmar
 
 ## Status
 
-- **Same results.** All 13,811 configurations of TypeScript's compiler and conformance tests pass, comparing every baseline (errors, emitted JavaScript, declarations, source maps, types and symbols) byte for byte. See [Conformance](#conformance).
+- **Same results.** All 14,133 configurations of TypeScript's compiler and conformance tests pass, comparing every baseline (errors, emitted JavaScript, declarations, source maps, types and symbols) byte for byte. See [Conformance](#conformance).
 - **Real projects.** On the [benchmark apps](#benchmarks) tsc-lua reports the same diagnostics as `tsc` 7.
-- **Slower.** About 12 times slower than `tsc` 7 on real projects, and 1.9 times slower than `tsc` 6, at about twice the memory per process. See [Benchmarks](#benchmarks).
+- **Slower.** About 12 times slower than `tsc` 7 on real projects, and 1.4 times slower than `tsc` 6, at about three times the memory of `tsc` 7 per process. See [Benchmarks](#benchmarks).
 
-tsc-lua is pinned to [microsoft/TypeScript@f797316](https://github.com/microsoft/TypeScript/commit/f7973164a5f079a2d8b88d0fdb39347222549124) (2026-11-06), the commit `typescript@7.1.0-dev.20261107.1` was built from. `tsc-lua --version` prints `7.1.0-dev`. When tsc-lua and that `typescript` build disagree, that is a tsc-lua bug; when they agree, it is upstream TypeScript behavior.
+tsc-lua is pinned to [microsoft/TypeScript@715a8bf](https://github.com/microsoft/TypeScript/commit/715a8bf8d11b6ffac48be74167ea8caefa09e7a7) (2026-12-17), the commit `typescript@7.1.2` was built from. `tsc-lua --version` prints `7.1.2`. When tsc-lua and that `typescript` build disagree, that is a tsc-lua bug; when they agree, it is upstream TypeScript behavior.
 
 ## Install
 
@@ -44,7 +44,7 @@ The executable is LuaJIT with the compiler and the TypeScript lib files embedded
 
 ## Known differences
 
-- **One thread per process.** Goroutines run as coroutines on one thread, so work that Go spreads over CPU cores runs one piece at a time. The work is still split the same way (for example between `--checkers`), so the output does not change. Type checking with `--noEmit` is the exception: it is shared with copies of the process, see [Checking in parallel](#checking-in-parallel).
+- **One thread per process.** Goroutines run as coroutines on one thread, so work that Go spreads over CPU cores runs one piece at a time. The work is still split the same way (for example between `--checkers`), so the output does not change. Parsing, and type checking with `--noEmit`, are the exception: they are shared with copies of the process, see [Checking in parallel](#checking-in-parallel).
 - **Timing dependent output.** Where Go's output can depend on goroutine timing (for example `tsc -b` without project references reading sibling outputs), tsc-lua always gives the same one of Go's answers.
 - **`--extendedDiagnostics`.** "Memory used" is the Lua heap of the process that reports, including garbage it had no need to free, and "Memory allocs" counts Lua allocations, so neither is comparable to Go's numbers. When the check is shared between processes, "Types", "Symbols" and "Instantiations" add up what each of them made, which is more than one checker makes alone.
 - **Local time zone.** Times shown by `-b --verbose` use the system's current UTC offset; a daylight saving change during a run is not picked up.
@@ -65,11 +65,11 @@ upstream/TypeScript/tsc  (Go)  --transpiler-->  build/lua  (Lua for LuaJIT)  +  
 
 ### Checking in parallel
 
-TypeScript 7 type checks on several threads. tsc-lua has one thread per process, so for a `--noEmit` compilation it parses and binds the program once and then copies the process (`fork`, or its Windows equivalent): the copies share the memory of the original, so each starts with the whole program already built, and each checks its share of the files. A copy writes the diagnostics it found to a file, and the original reports them.
+TypeScript 7 type checks on several threads. tsc-lua has one thread per process, so it copies the process instead (`fork`, or its Windows equivalent), twice. The first copies parse and bind files into memory they share with the original, which uses the syntax trees where they are. For a `--noEmit` compilation the process is copied again to check: the copies share the memory of the original, so each starts with the whole program already built, and each checks its share of the files. A copy writes the diagnostics it found to a file, and the original reports them.
 
-This uses one checker for the whole program, as `tsc --singleThreaded` does, where `tsc` uses four by default. A file's diagnostics do not depend on which checker finds them, and the [benchmark apps](#benchmarks) and the tests of this mode report the same either way; pass `--checkers 4` to check with four independent checkers in one process, exactly as `tsc` divides the work.
+This uses one checker for the whole program, as `tsc --singleThreaded` does, where `tsc` uses four by default. Every process goes through its files in the program's order, as each of `tsc`'s checkers does, and the [benchmark apps](#benchmarks) and the tests of this mode report the same either way; pass `--checkers 4` to check with four independent checkers in one process, exactly as `tsc` divides the work.
 
-Up to 8 processes are used, fewer when memory is short. An ordinary garbage collection writes to every object, which would end the sharing, so a compilation collects only young objects: each process frees its own garbage and leaves the program they all started from untouched. A copy stops taking files when the machine runs low on memory, and whatever a copy did not finish (or could not, if it failed) the original checks itself. Copying a process is tried once on a small throwaway copy first; where that does not work, the check runs in one process. Compilations that emit, and `--incremental`, `-b` and `--watch`, check in one process. Set `TSCLUA_CHECK_PROCESSES=1` to never copy the process, or to a number to use fewer processes.
+Up to 8 processes are used, fewer when memory is short. An ordinary garbage collection writes to every object, which would end the sharing, so a compilation collects only young objects: each process frees its own garbage and leaves the program they all started from untouched. A copy stops taking files when the machine runs low on memory, and whatever a copy did not finish (or could not, if it failed) the original checks itself. Copying a process is tried once on a small throwaway copy first; where that does not work, the check runs in one process. Compilations that emit, and `--incremental`, parse in copies but check in one process; `-b` and `--watch` do both in one process. Set `TSCLUA_CHECK_PROCESSES=1` to never copy the process, or to a number to use fewer processes.
 
 ## Conformance
 
@@ -77,15 +77,15 @@ tsc-lua runs typescript-go's own compiler test runner (`internal/testrunner`), t
 
 | Baseline | What is compared | Passing |
 | --- | --- | --- |
-| `error` | Diagnostics, as printed by `tsc` | 13,811 / 13,811 |
-| `output` | Emitted JavaScript and declarations | 13,736 / 13,736 |
-| `sourcemap`, `sourcemap_record` | Source maps and their decoded mappings | 13,811 / 13,811 each |
-| `type`, `symbol` | The type and symbol of every expression and name | 13,081 / 13,081 each |
-| `union_ordering` | Order of union members | 13,811 / 13,811 |
-| `content_mapper` | Content mapper (embedded file) handling | 13,811 / 13,811 |
-| `source_file_parent_pointers` | AST parent pointers | 13,811 / 13,811 |
+| `error` | Diagnostics, as printed by `tsc` | 14,133 / 14,133 |
+| `output` | Emitted JavaScript and declarations | 14,058 / 14,058 |
+| `sourcemap`, `sourcemap_record` | Source maps and their decoded mappings | 14,133 / 14,133 each |
+| `type`, `symbol` | The type and symbol of every expression and name | 13,381 / 13,381 each |
+| `union_ordering` | Order of union members | 14,133 / 14,133 |
+| `content_mapper` | Content mapper (embedded file) handling | 14,133 / 14,133 |
+| `source_file_parent_pointers` | AST parent pointers | 14,133 / 14,133 |
 | `module_resolution` | Module resolution traces | 162 / 162 |
-| **All** | **13,811 test configurations, 122,926 baselines** | **100%** |
+| **All** | **14,133 test configurations, 125,781 baselines** | **100%** |
 
 A test configuration is a test file with one combination of its `// @option: a, b` variations. 1,729 configurations are skipped exactly as typescript-go skips them (options TypeScript 7 removed, such as `module: umd`). The full run takes about a quarter of an hour on 10 processes: `node scripts/conformance.ts`.
 
@@ -95,44 +95,44 @@ The transpiler has its own tests (`transpiler/testdata/`): Go programs whose out
 
 ## Benchmarks
 
-Seconds for a full type check (`--noEmit`), median of 5 runs after a warm up (tsc-lua: median of 3, and of 2 or 3 in one process). Every compiler reported 0 errors on every app, the same as `tsc` 7.
+Seconds for a full type check (`--noEmit`), median of 5 runs after a warm up (tsc-lua: median of 3). Every compiler reported 0 errors on every app, the same as `tsc` 7.
 
 | App | tsc 6 | tsc 7 | tsc-rs | tsc-rs `--fast` | tsrs | bun check | tsc-ts | tsc-lua | tsc-lua, one process |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| tRPC | 2.77 | 0.47 | 0.29 | 0.29 | 0.22 | 0.22 | 0.42 | 6.0 | 9.5 |
-| TypeORM | 9.83 | 1.47 | 0.88 | 0.73 | 0.58 | 0.42 | 1.24 | 16.3 | 37.1 |
-| Excalidraw | 12.40 | 1.98 | 1.50 | 1.72 | 0.96 | 0.51 | 1.28 | 26.9 | 87.1 |
-| Playwright | 10.56 | 1.67 | 0.87 | 0.71 | 0.57 | 0.49 | 1.18 | 19.1 | 47.6 |
-| **vs tsc 7 (geometric mean)** | **6.3× slower** | **1×** | **1.6× faster** | **1.7× faster** | **2.4× faster** | **3.2× faster** | **1.3× faster** | **12× slower** | **28× slower** |
+| tRPC | 3.33 | 0.44 | 0.38 | 0.41 | 0.27 | 0.24 | 0.47 | 5.3 | 11.3 |
+| TypeORM | 11.33 | 1.24 | 1.13 | 0.84 | 0.77 | 0.44 | 1.25 | 15.4 | 41.0 |
+| Excalidraw | 14.24 | 1.69 | 1.98 | 1.90 | 0.79 | 0.53 | 1.17 | 19.5 | 59.7 |
+| Playwright | 12.25 | 1.36 | 1.09 | 0.83 | 0.65 | 0.42 | 1.16 | 16.0 | 49.4 |
+| **vs tsc 7 (geometric mean)** | **8.5× slower** | **1×** | **1.1× faster** | **1.2× faster** | **1.9× faster** | **2.7× faster** | **1.1× faster** | **12× slower** | **32× slower** |
 
 ```
-tsc-lua      ████████████████████████████████████████  12×
-tsc 6        █████████████████████                     6.3×
-tsc 7        ███                                         1×
-tsc-ts       ███                                         0.77×
-tsc-rs       ██                                          0.62×
-tsc-rs fast  ██                                          0.58×
-tsrs         █                                           0.42×
-bun check    █                                           0.32×
+tsc-lua      ████████████████████████████████████████    12×
+tsc 6        █████████████████████████████              8.5×
+tsc 7        ███                                          1×
+tsc-rs       ███                                       0.93×
+tsc-ts       ███                                       0.89×
+tsc-rs fast  ███                                       0.81×
+tsrs         ██                                        0.54×
+bun check    █                                         0.37×
 ```
 
-"One process" is `TSCLUA_CHECK_PROCESSES=1`: everything in a single process, with the four checkers `tsc` 7 uses run one after the other. By default tsc-lua [checks in copies of the process](#checking-in-parallel), up to 8 of them here.
+"One process" is `TSCLUA_CHECK_PROCESSES=1`: everything in a single process, with the four checkers `tsc` 7 uses run one after the other. By default tsc-lua [parses and checks in copies of the process](#checking-in-parallel), up to 8 of them here.
 
 Peak memory in MB (the largest peak working set of the compiler's processes, from the warm up run):
 
 | App | tsc 6 | tsc 7 | tsc-rs | tsc-rs `--fast` | tsrs | bun check | tsc-ts | tsc-lua | tsc-lua, one process |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| tRPC | 432 | 281 | 201 | 192 | 126 | 222 | 271 | 843 | 606 |
-| TypeORM | 880 | 927 | 506 | 599 | 279 | 277 | 651 | 1,560 | 1,339 |
-| Excalidraw | 1,060 | 991 | 602 | 897 | 909 | 381 | 1,036 | 1,783 | 2,958 |
-| Playwright | 1,181 | 1,066 | 694 | 1,030 | 427 | 421 | 1,068 | 2,092 | 1,922 |
-| **vs tsc 7 (geometric mean)** | **1.1×** | **1×** | **0.63×** | **0.79×** | **0.47×** | **0.44×** | **0.92×** | **2.1×** | **2.0×** |
+| tRPC | 430 | 187 | 203 | 192 | 112 | 127 | 206 | 764 | 615 |
+| TypeORM | 859 | 481 | 506 | 599 | 245 | 193 | 507 | 1,388 | 1,324 |
+| Excalidraw | 1,056 | 681 | 600 | 898 | 406 | 259 | 773 | 1,468 | 1,941 |
+| Playwright | 1,209 | 624 | 697 | 1,030 | 380 | 281 | 927 | 1,831 | 1,992 |
+| **vs tsc 7 (geometric mean)** | **1.9×** | **1×** | **1.0×** | **1.3×** | **0.58×** | **0.46×** | **1.2×** | **2.9×** | **3.0×** |
 
-That is one process. tsc-lua's copies share the memory they start with and each frees its own garbage, so together they took about 1.6 GB (tRPC), 3.9 GB (TypeORM), 4.4 GB (Excalidraw) and 4.2 GB (Playwright) of the machine's memory. They take less when less is free, and `TSCLUA_CHECK_PROCESSES` limits them.
+That is one process. tsc-lua's copies share the memory they start with and each frees its own garbage, so together they took about 1.5 GB (tRPC), 3.7 GB (TypeORM), 3.7 GB (Excalidraw) and 3.9 GB (Playwright) of the machine's memory. They take less when less is free, and `TSCLUA_CHECK_PROCESSES` limits them.
 
-Measured on Windows 11 with an AMD Ryzen 7 3700X (8 cores, 16 threads) and 32 GB of RAM, on 2026-11-11. Versions: `typescript` 7.0.2 and 6.0.3 (Node.js 26.13.0, `--max-old-space-size=16384`), `tsc-rs` 0.7.0, [`tsrs`](https://www.npmjs.com/package/tsrs) 0.23.0, `tsc-ts` 0.0.3, bun 1.4.4, and tsc-lua at the pinned commit. tsc-lua parses and binds on one core and only the checking is shared between processes, while the others use every core throughout; most of the gap is Lua itself.
+Measured on Windows 11 with an AMD Ryzen 7 3700X (8 cores, 16 threads) and 32 GB of RAM, on 2026-12-22. Versions: `typescript` 7.1.2 and 6.0.3 (Node.js 26.15.1, `--max-old-space-size=16384`), `tsc-rs` 0.8.0, [`tsrs`](https://www.npmjs.com/package/tsrs) 7.1.0, `tsc-ts` 0.2.0, bun 1.5.0, and tsc-lua at the pinned commit. Most of the gap is Lua itself. The rest is that a check takes as long as its slowest process, which on Excalidraw works about a third longer than the average one.
 
-Where the time went, for anyone working on this: the time is spread thinly over the whole checker, so what helped was structural. LuaJIT switches a whole machine code area between writable and executable for every trace it compiles, which cost 10% until the areas were made small. The JSDoc parser cuts the source text at the end of each comment, free in Go and a copy of most of the file in Lua, until the transpiler learned to keep such strings as views. Four independent checkers repeat each other's work (Excalidraw takes 90 seconds with four in one process and 56 with one), and copies of the process only pay off when each gets a run of neighbouring files; dealing the files out makes every copy resolve everything. LuaJIT's collector writes to every object it visits, which ends the sharing, and copies that never collect took up to 12.6 GB between them; a collector mode that leaves old objects alone fixed that, and for a compilation that exits when it is done it is also faster than LuaJIT's own (18% on TypeORM in one process). Nothing may be freed before the copies are made either: each copy fills the holes with its own objects, which unshares those pages.
+Where the time went, for anyone working on this: the time is spread thinly over the whole checker, so what helped was structural. LuaJIT switches a whole machine code area between writable and executable for every trace it compiles, which cost 10% until the areas were made small. The JSDoc parser cuts the source text at the end of each comment, free in Go and a copy of most of the file in Lua, until the transpiler learned to keep such strings as views. Four independent checkers repeat each other's work (Excalidraw takes 90 seconds with four in one process and 56 with one), and copies of the process only pay off when each gets a run of neighbouring files; dealing the files out makes every copy resolve everything. LuaJIT's collector writes to every object it visits, which ends the sharing, and copies that never collect took up to 12.6 GB between them; a collector mode that leaves old objects alone fixed that, and for a compilation that exits when it is done it is also faster than LuaJIT's own (18% on TypeORM in one process). Nothing may be freed before the copies are made either: each copy fills the holes with its own objects, which unshares those pages. Parsing and binding in copies, which hand over their syntax trees through shared memory, made those two phases two to three times faster. The processes slow each other down by sharing cores and caches: keeping each to a core of its own on Windows and allocating small blocks without headers took another 8% to 16% off (the tables above were measured before these two). Fewer aborted JIT traces, a larger trace constant limit, building LuaJIT with `-O3` and warming up the parser before copying made no measurable difference.
 
 Not measured yet: the Sentry and VS Code apps, which took tsc-lua well over an hour each before it checked in several processes and have not been run since.
 
@@ -158,7 +158,7 @@ node scripts/bench/run.ts ../tsc-lua-bench --apps trpc,typeorm --runs 5
 
 ## Development
 
-Requirements: Go 1.27, a C compiler (gcc or clang), make and Node.js 24. LuaJIT is built from `vendor/luajit` (LuaJIT 2.1 with its Lua stack limit raised to a million slots and a collector mode that leaves old objects alone, see [docs/RUNTIME.md](docs/RUNTIME.md#collecting-only-young-objects)).
+Requirements: Go 1.27, a C compiler (gcc or clang), make and Node.js 26. LuaJIT is built from `vendor/luajit` (LuaJIT 2.1 with its Lua stack limit raised to a million slots, a collector mode that leaves old objects alone, memory regions shared between processes and an allocator for small blocks, see [docs/RUNTIME.md](docs/RUNTIME.md)).
 
 ```sh
 bash scripts/fetch-upstream.sh       # microsoft/TypeScript at the commit in upstream.lock
@@ -189,7 +189,7 @@ Environment variables for investigating a run with `runtime/run.lua`:
 | `TSCLUA_JIT=off` | Runs the interpreter only |
 | `TSCLUA_JIT_OPT='hotloop=56 maxtrace=1000'` | Replaces tsc-lua's `jit.opt.start` parameters (it raises LuaJIT's trace limits and hot counts for a program this size) |
 | `TSCLUA_CLOSE=1` | Closes the Lua state on exit, which LuaJIT's `-jp` profiler needs to write its report |
-| `TSCLUA_CHECK_PROCESSES=1` | The most processes a `--noEmit` check is shared between (8 by default); 1 checks in a single process |
+| `TSCLUA_CHECK_PROCESSES=1` | The most processes that parsing and `--noEmit` checking are shared between (8 by default); 1 does everything in a single process |
 | `TSCLUA_CHECK_DEBUG=1` | Reports how many files each process checked, how long it took and how much it allocated |
 
 The executable reads the profile, panic tracing, GC, JIT and `TSCLUA_CHECK` variables too, but not `TSCLUA_MEMLOG`, `TSCLUA_HEAPCENSUS` or `TSCLUA_MEMLIMIT_MB`.

@@ -10,12 +10,12 @@ mkdir -p "$1" && cd "$1"
 mkdir -p repos logs
 
 # Comparison compilers, pinned so results are reproducible. Each must also pass the repo's npm
-# policy (min-release-age); tsrs publishes only prereleases, which ranges never match.
+# policy (min-release-age).
 [[ -f package.json ]] || echo '{ "private": true }' >package.json
 cp "$ROOT/.npmrc" .npmrc
-npm i -q --no-audit --no-fund typescript@7.0.2 ts6@npm:typescript@6.0.3 tsc-rs@0.7.0
-npm i -q --no-audit --no-fund tsrs@0.23.0-ts7.1.0-beta || echo "tsrs: not installable" >&2
-npm i -q --no-audit --no-fund tsc-ts@0.0.3 || echo "tsc-ts: not installable" >&2
+npm i -q --no-audit --no-fund typescript@7.1.2 ts6@npm:typescript@6.0.3 tsc-rs@0.8.0 bun@1.5.0
+npm i -q --no-audit --no-fund tsrs@7.1.0 || echo "tsrs: not installable" >&2
+npm i -q --no-audit --no-fund tsc-ts@0.2.0 || echo "tsc-ts: not installable" >&2
 npm ls --depth 0 >logs/compilers.txt
 
 checkout() { # name url sha

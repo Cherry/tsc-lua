@@ -70,8 +70,6 @@ interface Binding {
 	kind: 'local' | 'param' | 'function';
 }
 
-type Node = luaparse.Node & { loc?: { start: { line: number; column: number; }; }; };
-
 function collectFiles(dir: string, out: string[]): void {
 	for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
 		const full = path.join(dir, entry.name);
@@ -84,6 +82,7 @@ function collectFiles(dir: string, out: string[]): void {
 }
 
 export function lintSource(file: string, source: string): Problem[] {
+	type Node = luaparse.Node & { loc?: { start: { line: number; column: number; }; }; };
 	const problems: Problem[] = [];
 	const report = (node: Node | Binding, message: string) => {
 		const line = 'loc' in node && node.loc ? node.loc.start.line : (node as Binding).line;

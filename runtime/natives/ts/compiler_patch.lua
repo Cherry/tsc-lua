@@ -1,7 +1,9 @@
--- Shares type checking with copies of the process (see ts/checkcopies.lua): the functions
--- below gather checker diagnostics, which a copy finds for the files it checks.
+-- Shares work with copies of the process: parsing (see ts/parsecopies.lua) and type checking
+-- (see ts/checkcopies.lua), whose functions gather the diagnostics a copy finds.
 -- overrides: Program__collectCheckerDiagnosticsFromFiles checkerPool__GetGlobalDiagnostics Program__getDeclarationDiagnosticsForFile
 -- overrides: Program__SymbolCount Program__TypeCount Program__InstantiationCount
+-- overrides: compilerHost__GetSourceFile filesParser__parse
 return function(P)
+	require('ts.parsecopies').install(P)
 	require('ts.checkcopies').install(P)
 end
