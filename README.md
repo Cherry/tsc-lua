@@ -17,7 +17,7 @@ This is a for-fun project. It is much slower than the Go compiler; see [Benchmar
 
 - **Same results.** All 14,133 configurations of TypeScript's compiler and conformance tests pass, comparing every baseline (errors, emitted JavaScript, declarations, source maps, types and symbols) byte for byte. See [Conformance](#conformance).
 - **Real projects.** On the [benchmark apps](#benchmarks) tsc-lua reports the same diagnostics as `tsc` 7.
-- **Slower.** About 11 times slower than `tsc` 7 on real projects, and 1.3 times slower than `tsc` 6, at about three times the memory of `tsc` 7 per process. See [Benchmarks](#benchmarks).
+- **Slower.** About 11 times slower than `tsc` 7 on real projects, and 1.2 times slower than `tsc` 6, at about three times the memory of `tsc` 7 per process. See [Benchmarks](#benchmarks).
 
 tsc-lua is pinned to [microsoft/TypeScript@715a8bf](https://github.com/microsoft/TypeScript/commit/715a8bf8d11b6ffac48be74167ea8caefa09e7a7) (2026-12-17), the commit `typescript@7.1.2` was built from. `tsc-lua --version` prints `7.1.2`. When tsc-lua and that `typescript` build disagree, that is a tsc-lua bug; when they agree, it is upstream TypeScript behavior.
 
@@ -84,10 +84,10 @@ tsc-lua runs typescript-go's own compiler test runner (`internal/testrunner`), t
 | `union_ordering` | Order of union members | 14,133 / 14,133 |
 | `content_mapper` | Content mapper (embedded file) handling | 14,133 / 14,133 |
 | `source_file_parent_pointers` | AST parent pointers | 14,133 / 14,133 |
-| `module_resolution` | Module resolution traces | 162 / 162 |
+| `module_resolution` | Module resolution traces | 163 / 163 |
 | **All** | **14,133 test configurations, 125,781 baselines** | **100%** |
 
-A test configuration is a test file with one combination of its `// @option: a, b` variations. 1,729 configurations are skipped exactly as typescript-go skips them (options TypeScript 7 removed, such as `module: umd`). The full run takes about a quarter of an hour on 10 processes: `node scripts/conformance.ts`.
+A test configuration is a test file with one combination of its `// @option: a, b` variations. 1,729 configurations are skipped exactly as typescript-go skips them (options TypeScript 7 removed, such as `module: umd`). The full run takes about 20 minutes on 6 processes: `node scripts/conformance.ts`.
 
 The transpiler has its own tests (`transpiler/testdata/`): Go programs whose output under tsc-lua must match `go run`.
 
@@ -95,23 +95,23 @@ The transpiler has its own tests (`transpiler/testdata/`): Go programs whose out
 
 ## Benchmarks
 
-Seconds for a full type check (`--noEmit`), median of 5 runs after a warm up (tsc-lua: median of 3). Every compiler reported 0 errors on every app, the same as `tsc` 7.
+Seconds for a full type check (`--noEmit`), the fastest run of each compiler on a computer that was also in light use: of 10 to 15 runs (tsc-lua: 6 to 9, in one process 3 to 6), after warming up. Every compiler reported 0 errors on every app, the same as `tsc` 7.
 
 | App | tsc 6 | tsc 7 | tsc-rs | tsc-rs `--fast` | tsrs | bun check | tsc-ts | tsc-lua | tsc-lua, one process |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| tRPC | 3.18 | 0.39 | 0.34 | 0.32 | 0.23 | 0.20 | 0.41 | 4.1 | 11.6 |
-| TypeORM | 11.42 | 1.36 | 1.28 | 0.91 | 0.73 | 0.49 | 1.52 | 16.2 | 42.0 |
-| Excalidraw | 14.74 | 1.72 | 2.00 | 1.96 | 0.76 | 0.50 | 1.20 | 17.7 | 54.6 |
-| Playwright | 12.59 | 1.45 | 1.18 | 0.93 | 0.62 | 0.45 | 1.23 | 14.8 | 45.2 |
-| **vs tsc 7 (geometric mean)** | **8.4× slower** | **1×** | **1.1× faster** | **1.3× faster** | **2.0× faster** | **2.8× faster** | **1.1× faster** | **11× slower** | **31× slower** |
+| tRPC | 3.17 | 0.38 | 0.32 | 0.32 | 0.23 | 0.20 | 0.40 | 3.9 | 9.9 |
+| TypeORM | 11.21 | 1.21 | 1.11 | 0.83 | 0.68 | 0.41 | 1.23 | 13.8 | 38.4 |
+| Excalidraw | 14.10 | 1.63 | 1.86 | 1.79 | 0.69 | 0.48 | 1.05 | 17.0 | 52.9 |
+| Playwright | 12.22 | 1.33 | 1.08 | 0.81 | 0.60 | 0.41 | 1.12 | 14.7 | 44.4 |
+| **vs tsc 7 (geometric mean)** | **8.8× slower** | **1×** | **1.1× faster** | **1.3× faster** | **2.0× faster** | **2.8× faster** | **1.2× faster** | **11× slower** | **31× slower** |
 
 ```
 tsc-lua      ████████████████████████████████████████    11×
-tsc 6        ███████████████████████████████            8.4×
+tsc 6        █████████████████████████████████          8.8×
 tsc 7        ████                                         1×
-tsc-rs       ███                                       0.94×
-tsc-ts       ███                                       0.91×
-tsc-rs fast  ███                                       0.80×
+tsc-rs       ███                                       0.92×
+tsc-ts       ███                                       0.87×
+tsc-rs fast  ███                                       0.79×
 tsrs         ██                                        0.50×
 bun check    █                                         0.36×
 ```
@@ -130,9 +130,9 @@ Peak memory in MB (the largest peak working set of the compiler's processes, fro
 
 That is one process. tsc-lua's copies share the memory they start with and each frees its own garbage, so together they took about 1.6 GB (tRPC), 3.6 GB (TypeORM), 4.4 GB (Excalidraw) and 4.3 GB (Playwright) of the machine's memory. They take less when less is free, and `TSCLUA_CHECK_PROCESSES` limits them.
 
-Measured on Windows 11 with an AMD Ryzen 7 3700X (8 cores, 16 threads) and 32 GB of RAM, on 2026-12-22, with other programs in light use. Versions: `typescript` 7.1.2 and 6.0.3 (Node.js 26.15.1, `--max-old-space-size=16384`), `tsc-rs` 0.8.0, [`tsrs`](https://www.npmjs.com/package/tsrs) 7.1.0, `tsc-ts` 0.2.0, bun 1.5.0, and tsc-lua at the pinned commit. Most of the gap is Lua itself. The rest is that a check takes as long as its slowest process, which on Excalidraw works about a third longer than the average one.
+Measured on Windows 11 with an AMD Ryzen 7 3700X (8 cores, 16 threads) and 32 GB of RAM, on 2026-12-22. Versions: `typescript` 7.1.2 and 6.0.3 (Node.js 26.15.1, `--max-old-space-size=16384`), `tsc-rs` 0.8.0, [`tsrs`](https://www.npmjs.com/package/tsrs) 7.1.0, `tsc-ts` 0.2.0, bun 1.5.0, and tsc-lua at the pinned commit. Most of the gap is Lua itself. The rest is that a check takes as long as its slowest process, which on Excalidraw works about a third longer than the average one.
 
-Where the time went, for anyone working on this: the time is spread thinly over the whole checker, so what helped was structural. LuaJIT switches a whole machine code area between writable and executable for every trace it compiles, which cost 10% until the areas were made small. The JSDoc parser cuts the source text at the end of each comment, free in Go and a copy of most of the file in Lua, until the transpiler learned to keep such strings as views. Four independent checkers repeat each other's work (Excalidraw takes 90 seconds with four in one process and 56 with one), and copies of the process only pay off when each gets a run of neighbouring files; dealing the files out makes every copy resolve everything. LuaJIT's collector writes to every object it visits, which ends the sharing, and copies that never collect took up to 12.6 GB between them; a collector mode that leaves old objects alone fixed that, and for a compilation that exits when it is done it is also faster than LuaJIT's own (18% on TypeORM in one process). Nothing may be freed before the copies are made either: each copy fills the holes with its own objects, which unshares those pages. Parsing and binding in copies, which hand over their syntax trees through shared memory, made those two phases two to three times faster. The processes slow each other down by sharing cores and caches: keeping each to a core of its own on Windows and allocating small blocks without headers took another 8% to 16% off on a quiet computer. Fewer aborted JIT traces, a larger trace constant limit, building LuaJIT with `-O3` and warming up the parser before copying made no measurable difference.
+Where the time went, for anyone working on this: the time is spread thinly over the whole checker, so what helped was structural. LuaJIT switches a whole machine code area between writable and executable for every trace it compiles, which cost 10% until the areas were made small. The JSDoc parser cuts the source text at the end of each comment, free in Go and a copy of most of the file in Lua, until the transpiler learned to keep such strings as views. Four independent checkers repeat each other's work (Excalidraw takes 53 seconds with four in one process and 40 with one), and copies of the process only pay off when each gets a run of neighbouring files; dealing the files out makes every copy resolve everything. LuaJIT's collector writes to every object it visits, which ends the sharing, and copies that never collect took up to 12.6 GB between them; a collector mode that leaves old objects alone fixed that, and for a compilation that exits when it is done it is also faster than LuaJIT's own (18% on TypeORM in one process). Nothing may be freed before the copies are made either: each copy fills the holes with its own objects, which unshares those pages. Parsing and binding in copies, which hand over their syntax trees through shared memory, made those two phases two to three times faster. The processes slow each other down by sharing cores and caches: keeping each to a core of its own on Windows and allocating small blocks without headers took another 8% to 16% off on a quiet computer. Fewer aborted JIT traces, a larger trace constant limit, building LuaJIT with `-O3` and warming up the parser before copying made no measurable difference.
 
 Not measured yet: the Sentry and VS Code apps, which took tsc-lua well over an hour each before it checked in several processes and have not been run since.
 
@@ -149,7 +149,7 @@ The apps and commits are the ones [pingdotgg/ts-rust](https://github.com/pingdot
 | [Sentry](https://github.com/getsentry/sentry) | [`8294650`](https://github.com/getsentry/sentry/tree/8294650589dbd26f230c73f4ab26b62a68aede8f) | `tsconfig.json` | |
 | [VS Code](https://github.com/microsoft/vscode) | [`3f07e1a`](https://github.com/microsoft/vscode/tree/3f07e1aba32acacb8b08ae91bfdc954b580ad1fd) | `src/tsconfig.json` | Electron 43 typings installed |
 
-`scripts/bench/run.ts` runs every compiler with `-p <config> --noEmit --incremental false --pretty false` (bun: `bun check` with the same options), with default thread counts. Each time is the median of 5 runs after a warm up run (tsc-lua: `--slow-runs 3`). The error count of each run is reported next to its time, so a faster tool that checks less is visible. Peak memory comes from the warm up run: the largest process's peak working set on Windows (`scripts/bench/peak.ps1`, which follows child processes such as the native compiler behind `tsc` 7's Node.js launcher) and peak RSS from `/usr/bin/time` elsewhere. On Windows it also records how much physical memory the machine gave up while the compiler ran, which is the figure given for tsc-lua's processes together. Raw times, memory and diagnostics are written to `<work dir>/results`.
+`scripts/bench/run.ts` runs every compiler with `-p <config> --noEmit --incremental false --pretty false` (bun: `bun check` with the same options), with default thread counts. It reports the median of 5 runs after a warm up run (tsc-lua: `--slow-runs 3`) and keeps every time; the table has the fastest one from several such benchmarks, since other programs only ever make a run slower. The error count of each run is reported next to its time, so a faster tool that checks less is visible. Peak memory comes from the warm up run: the largest process's peak working set on Windows (`scripts/bench/peak.ps1`, which follows child processes such as the native compiler behind `tsc` 7's Node.js launcher) and peak RSS from `/usr/bin/time` elsewhere. On Windows it also records how much physical memory the machine gave up while the compiler ran, which is the figure given for tsc-lua's processes together. Raw times, memory and diagnostics are written to `<work dir>/results`.
 
 ```sh
 bash scripts/bench/setup.sh ../tsc-lua-bench
