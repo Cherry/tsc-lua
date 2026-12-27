@@ -31,6 +31,9 @@ func (fc *funcCtx) call(call *ast.CallExpr) string {
 	if code, ok := fc.rangeCall(call); ok {
 		return code
 	}
+	if code, ok := fc.coreSliceHelper(call); ok {
+		return code
+	}
 	sig, _ := coreType(fc.typeOf(call.Fun)).(*types.Signature)
 	args := fc.args(call, sig)
 	if viewed, ok := fc.viewArgs(call, args); ok {
@@ -81,6 +84,16 @@ func (fc *funcCtx) callWithInline(call *ast.CallExpr, args []string, inline bool
 	}
 	if id != nil {
 		if fn, ok := fc.info().Uses[id].(*types.Func); ok {
+			// Inline core.IfElse[T](b, whenTrue, whenFalse) when whenTrue cannot be Lua-falsy.
+			if inline && len(args) == 3 && fn.Name() == "IfElse" && fn.Pkg() != nil &&
+				fn.Pkg().Path() == "github.com/microsoft/TypeScript/tsc/internal/core" {
+				if inst, ok := fc.info().Instances[id]; ok && inst.TypeArgs.Len() == 1 {
+					rt := inst.TypeArgs.At(0)
+					if neverFalsy(rt) || (isLiteral(args[1]) && args[1] != "nil" && args[1] != "false") {
+						return fmt.Sprintf("(%s and %s or %s)", inlineOperand(args[0]), inlineOperand(args[1]), inlineOperand(args[2]))
+					}
+				}
+			}
 			var targs []string
 			if inst, ok := fc.info().Instances[id]; ok {
 				for i := 0; i < inst.TypeArgs.Len(); i++ {
@@ -97,6 +110,144 @@ func (fc *funcCtx) callWithInline(call *ast.CallExpr, args []string, inline bool
 		}
 	}
 	return fmt.Sprintf("%s(%s)", prefix(fc.expr(call.Fun)), strings.Join(args, ", "))
+}
+
+// coreSliceHelper specializes core.{Some,Every,Find,FindIndex,Map,Filter} into a hoisted
+// monomorphic loop helper in FN. Each call site gets its own monomorphic trace in LuaJIT
+// instead of sharing one megamorphic loop, and method-value callbacks skip rt.bind allocation.
+func (fc *funcCtx) coreSliceHelper(call *ast.CallExpr) (string, bool) {
+	if fc.paramSubst != nil || len(call.Args) != 2 || call.Ellipsis.IsValid() {
+		return "", false
+	}
+	fun := unparen(call.Fun)
+	switch f := fun.(type) {
+	case *ast.IndexExpr:
+		fun = unparen(f.X)
+	case *ast.IndexListExpr:
+		fun = unparen(f.X)
+	}
+	var id *ast.Ident
+	switch f := fun.(type) {
+	case *ast.Ident:
+		id = f
+	case *ast.SelectorExpr:
+		if fc.info().Selections[f] == nil {
+			id = f.Sel
+		}
+	}
+	if id == nil {
+		return "", false
+	}
+	fn, ok := fc.info().Uses[id].(*types.Func)
+	if !ok || fn.Pkg() == nil || fn.Pkg().Path() != "github.com/microsoft/TypeScript/tsc/internal/core" {
+		return "", false
+	}
+	op := fn.Name()
+	switch op {
+	case "Some", "Every", "Find", "FindIndex", "Map", "Filter":
+	default:
+		return "", false
+	}
+	inst, ok := fc.info().Instances[id]
+	if !ok || inst.TypeArgs.Len() < 1 {
+		return "", false
+	}
+	elemT := inst.TypeArgs.At(0)
+	if isTypeParam(elemT) || fc.e.c.needsClone(elemT) {
+		return "", false
+	}
+	if op == "Map" {
+		if inst.TypeArgs.Len() < 2 {
+			return "", false
+		}
+		resT := inst.TypeArgs.At(1)
+		if isTypeParam(resT) || fc.e.c.needsClone(resT) {
+			return "", false
+		}
+	}
+	sig, ok := coreType(fc.typeOf(call.Fun)).(*types.Signature)
+	if !ok || sig.Params().Len() != 2 {
+		return "", false
+	}
+
+	sliceCode := fc.valueForArg(call.Args[0], sig.Params().At(0).Type())
+	cbExpr := unparen(call.Args[1])
+
+	// Classify the callback:
+	//   1) Static non-generic function -> FN[k](s) calling cbRef(v) directly
+	//   2) Concrete non-generic method value -> FN[k](s, r) calling mt.fn(r, v) without rt.bind
+	//   3) General callback (func lit / var) -> per-callsite FN[k](s, f) (or FN[k](s) for 0-capture FN[m])
+	callExpr := ""
+	params := "s"
+	callArgs := sliceCode
+	cacheKey := ""
+
+	if se, ok := cbExpr.(*ast.SelectorExpr); ok {
+		if sel := fc.info().Selections[se]; sel != nil && sel.Kind() == types.MethodVal {
+			mt := fc.methodTargetOf(se, sel)
+			if !mt.iface && len(mt.typeArgs) == 0 {
+				params = "s, r"
+				callExpr = fmt.Sprintf("%s(r, %%s)", mt.fn)
+				callArgs = fmt.Sprintf("%s, %s", sliceCode, mt.recv)
+				cacheKey = op + "|m|" + mt.fn
+			}
+		} else if cbFn, ok := fc.info().Uses[se.Sel].(*types.Func); ok {
+			if _, isInst := fc.info().Instances[se.Sel]; !isInst {
+				ref := fc.funcRef(cbFn)
+				callExpr = fmt.Sprintf("%s(%%s)", ref)
+				cacheKey = op + "|f|" + ref
+			}
+		}
+	} else if cid, ok := cbExpr.(*ast.Ident); ok {
+		if cbFn, ok := fc.info().Uses[cid].(*types.Func); ok {
+			if _, isInst := fc.info().Instances[cid]; !isInst {
+				ref := fc.funcRef(cbFn)
+				callExpr = fmt.Sprintf("%s(%%s)", ref)
+				cacheKey = op + "|f|" + ref
+			}
+		}
+	}
+
+	if callExpr == "" {
+		cbCode := fc.valueForArg(call.Args[1], sig.Params().At(1).Type())
+		if strings.HasPrefix(cbCode, "FN[") && strings.HasSuffix(cbCode, "]") && !strings.Contains(cbCode, "(") {
+			callExpr = fmt.Sprintf("%s(%%s)", cbCode)
+			cacheKey = op + "|f|" + cbCode
+		} else {
+			params = "s, f"
+			callExpr = "f(%s)"
+			callArgs = fmt.Sprintf("%s, %s", sliceCode, cbCode)
+		}
+	}
+
+	var body string
+	switch op {
+	case "Some":
+		body = fmt.Sprintf("function(%s) if s == nil then return false end local a, o = s[1], s[2] for i = 0, s[3] - 1 do if "+callExpr+" then return true end end return false end", params, "a[o + i]")
+	case "Every":
+		body = fmt.Sprintf("function(%s) if s == nil then return true end local a, o = s[1], s[2] for i = 0, s[3] - 1 do if not "+callExpr+" then return false end end return true end", params, "a[o + i]")
+	case "Find":
+		z := fc.zeroValue(elemT)
+		if cacheKey != "" {
+			cacheKey += "|" + z
+		}
+		body = fmt.Sprintf("function(%s) if s ~= nil then local a, o = s[1], s[2] for i = 0, s[3] - 1 do local v = a[o + i] if "+callExpr+" then return v end end end return %s end", params, "v", z)
+	case "FindIndex":
+		body = fmt.Sprintf("function(%s) if s == nil then return -1 end local a, o = s[1], s[2] for i = 0, s[3] - 1 do if "+callExpr+" then return i end end return -1 end", params, "a[o + i]")
+	case "Map":
+		body = fmt.Sprintf("function(%s) if s == nil or s[3] == 0 then return nil end local a, o, n = s[1], s[2], s[3] local res = mkslice0(n, n) local ra = res[1] for i = 0, n - 1 do ra[i + 1] = "+callExpr+" end return res end", params, "a[o + i]")
+	case "Filter":
+		body = fmt.Sprintf("function(%s) if s == nil or s[3] == 0 then return nil end local a, o, n = s[1], s[2], s[3] local res, rn = nil, 0 for i = 0, n - 1 do local v = a[o + i] if "+callExpr+" then if res == nil then res = {} end rn = rn + 1 res[rn] = v end end if res == nil then return nil end return { res, 1, rn, rn } end", params, "v")
+	}
+
+	var idx int
+	if cacheKey != "" {
+		idx = fc.e.hoistCached(cacheKey, body)
+	} else {
+		fc.e.hoisted = append(fc.e.hoisted, body)
+		idx = len(fc.e.hoisted)
+	}
+	return fmt.Sprintf("FN[%d](%s)", idx, callArgs), true
 }
 
 // args renders call arguments with conversions and variadic packing.
@@ -378,7 +529,14 @@ func (fc *funcCtx) builtin(name string, call *ast.CallExpr) string {
 			if len(args) > 2 {
 				c = asLuaNumber(fc.expr(args[2]), fc.typeOf(args[2]))
 			}
-			return fmt.Sprintf("mkslice(%s, %s, %s)", n, c, fc.zeroArg(u.Elem()))
+			z := fc.zeroArg(u.Elem())
+			if z == "nil" {
+				if c == "nil" {
+					return fmt.Sprintf("mkslice0(%s)", n)
+				}
+				return fmt.Sprintf("mkslice0(%s, %s)", n, c)
+			}
+			return fmt.Sprintf("mkslice(%s, %s, %s)", n, c, z)
 		case *types.Map:
 			if len(args) > 1 {
 				return fmt.Sprintf("rt.mkmap(%s)", asLuaNumber(fc.expr(args[1]), fc.typeOf(args[1])))

@@ -27,6 +27,7 @@ local band, bor, bxor, bnot, lshift, rshift, arshift, tobit =
 local sbyte, schar, ssub, sformat = string.byte, string.char, string.sub, string.format
 local tconcat, tunpack, tmove = table.concat, table.unpack, table.move
 local tcreate = require('table.new')
+local tclear = require('table.clear')
 local coroutine = coroutine
 
 local I64, U64 = ffi.typeof('int64_t'), ffi.typeof('uint64_t')
@@ -66,9 +67,9 @@ else
 			'maxrecord=16000',
 			'maxmcode=524288',
 			'sizemcode=64',
-			'maxside=400',
+			'maxside=100',
 			'maxsnap=1000',
-			'hotloop=1000',
+			'hotloop=500',
 			'hotexit=200'
 		)
 	end
@@ -184,17 +185,30 @@ function rt.tb(e)
 end
 
 local curpanic = nil
+local dfStack = {}
+rt.dfn = 0
 
--- rundefers runs deferred calls after a protected function body finished.
-function rt.rundefers(df, ok, err)
+function rt.defer(fn)
+	local n = rt.dfn + 1
+	rt.dfn = n
+	dfStack[n] = fn
+end
+
+-- rundefers runs deferred calls pushed above base after a protected function body finished.
+function rt.rundefers(base, ok, err)
+	if ok and rt.dfn == base then
+		return
+	end
 	local p = nil
 	if not ok then
 		p = { err = err }
 	end
 	local saved = curpanic
-	for i = #df, 1, -1 do
-		local d = df[i]
-		df[i] = nil
+	while rt.dfn > base do
+		local i = rt.dfn
+		local d = dfStack[i]
+		dfStack[i] = nil
+		rt.dfn = i - 1
 		curpanic = p
 		local ok2, err2 = pcall(d)
 		if p and p.recovered then
@@ -210,14 +224,46 @@ function rt.rundefers(df, ok, err)
 	end
 end
 
--- finish completes a call whose body ran as xpcall(body, rt.tb, df, ...): it runs the deferred
--- calls and returns the body's results, or after a recovered panic the zero values from zero
--- (nil when every result's zero value is nil).
-function rt.finish(df, zero, ok, ...)
-	if ok and df[1] == nil then
+-- finish0/1/2/finish complete a call whose body ran as xpcall(body, rt.tb, ...): fixed-arity
+-- variants avoid vararg trace aborts in LuaJIT while running deferred calls and returning results.
+function rt.finish0(base, ok, err)
+	if ok and rt.dfn == base then
+		return
+	end
+	rt.rundefers(base, ok, err)
+end
+
+function rt.finish1(base, zero, ok, r1)
+	if ok and rt.dfn == base then
+		return r1
+	end
+	rt.rundefers(base, ok, r1)
+	if ok then
+		return r1
+	end
+	if zero then
+		return zero()
+	end
+end
+
+function rt.finish2(base, zero, ok, r1, r2)
+	if ok and rt.dfn == base then
+		return r1, r2
+	end
+	rt.rundefers(base, ok, r1)
+	if ok then
+		return r1, r2
+	end
+	if zero then
+		return zero()
+	end
+end
+
+function rt.finish(base, zero, ok, ...)
+	if ok and rt.dfn == base then
 		return ...
 	end
-	rt.rundefers(df, ok, (...))
+	rt.rundefers(base, ok, (...))
 	if ok then
 		return ...
 	end
@@ -227,15 +273,56 @@ function rt.finish(df, zero, ok, ...)
 end
 
 -- thunk is a deferred call of f with arguments evaluated at the defer statement.
-local Thunk = {
+-- Fixed-arity metatables avoid tunpack/vararg trace aborts in hot deferred calls.
+local Thunk0 = {
+	__call = function(t)
+		return t[1]()
+	end,
+}
+local Thunk1 = {
+	__call = function(t)
+		return t[1](t[2])
+	end,
+}
+local Thunk2 = {
+	__call = function(t)
+		return t[1](t[2], t[3])
+	end,
+}
+local Thunk3 = {
+	__call = function(t)
+		return t[1](t[2], t[3], t[4])
+	end,
+}
+local Thunk4 = {
+	__call = function(t)
+		return t[1](t[2], t[3], t[4], t[5])
+	end,
+}
+local ThunkN = {
 	__call = function(t)
 		return t[1](tunpack(t, 2, t.n))
 	end,
 }
 function rt.thunk(f, ...)
+	local n = select('#', ...)
+	if n == 0 then
+		return setmetatable({ f }, Thunk0)
+	elseif n == 1 then
+		return setmetatable({ f, (...) }, Thunk1)
+	elseif n == 2 then
+		local a, b = ...
+		return setmetatable({ f, a, b }, Thunk2)
+	elseif n == 3 then
+		local a, b, c = ...
+		return setmetatable({ f, a, b, c }, Thunk3)
+	elseif n == 4 then
+		local a, b, c, d = ...
+		return setmetatable({ f, a, b, c, d }, Thunk4)
+	end
 	local t = { f, ... }
-	t.n = select('#', ...) + 1
-	return setmetatable(t, Thunk)
+	t.n = n + 1
+	return setmetatable(t, ThunkN)
 end
 
 -- closure makes the metatable of a converted function literal: its values are tables of the
@@ -676,6 +763,7 @@ function rt.define(T, U)
 	T.clone = U.clone
 	T.aggr = U.aggr
 	T.copy = U.copy
+	T.clear = U.clear
 	T.eq = U.eq
 	T.mapkey = U.mapkey
 	T.direct = U.direct
@@ -903,7 +991,7 @@ local function buildStructOps(T)
 	local mt = addUp(ups, T.pmt)
 	-- Constructor entries: slots (numeric keys) go positionally in slot order so they land in
 	-- the table's array part, with nil in other structs' slots, then named fields.
-	local zslots, cslots, znamed, cnamed, cpparts, eqparts = {}, {}, {}, {}, {}, {}
+	local zslots, cslots, znamed, cnamed, cpparts, clparts, eqparts = {}, {}, {}, {}, {}, {}, {}
 	local slots = 0
 	for _, leaf in ipairs(ls) do
 		local key, FT = leaf[1], leaf[2]
@@ -920,8 +1008,17 @@ local function buildStructOps(T)
 		end
 		if z then
 			zparts[zi] = structItem(key, z)
+			clparts[#clparts + 1] = d .. ' = ' .. z
 		else
-			zparts[zi] = structItem(key, addUp(ups, FT) .. '.zero()')
+			local zu = addUp(ups, FT)
+			zparts[zi] = structItem(key, zu .. '.zero()')
+			if FT.kind == 'struct' then
+				clparts[#clparts + 1] = zu .. '.clear(' .. d .. ')'
+			elseif FT.kind == 'array' then
+				clparts[#clparts + 1] = zu .. '.copy(' .. d .. ', ' .. zu .. '.zero())'
+			else
+				clparts[#clparts + 1] = d .. ' = ' .. zu .. '.zero()'
+			end
 		end
 		if isAgg(FT) then
 			local u = addUp(ups, FT)
@@ -945,17 +1042,23 @@ local function buildStructOps(T)
 			end
 		end
 	end
-	-- Structs of only integers and strings get a fast map key built by concatenation.
+	-- Structs of integers, strings, bools, and pointers get a fast compiled mapkey.
 	local keyParts = {}
 	for _, leaf in ipairs(ls) do
 		local FT, f = leaf[2], fieldAt('v', leaf[1])
 		local k = FT.kind
 		if wideKinds[k] and not FT.narrow then
 			keyParts[#keyParts + 1] = 'wideKey(' .. f .. ") .. '|'"
+		elseif k == 'int8' or k == 'uint8' or k == 'int16' or k == 'uint16' or k == 'int32' or k == 'uint32' then
+			keyParts[#keyParts + 1] = f .. " .. '|'"
 		elseif isIntKind(k) then
 			keyParts[#keyParts + 1] = 'intKey(' .. f .. ") .. '|'"
 		elseif k == 'string' then
-			keyParts[#keyParts + 1] = '#' .. f .. " .. ':' .. " .. f
+			keyParts[#keyParts + 1] = '#' .. f .. " .. ':' .. " .. f .. " .. '|'"
+		elseif k == 'bool' then
+			keyParts[#keyParts + 1] = '(' .. f .. " and 't|' or 'f|')"
+		elseif k == 'ptr' then
+			keyParts[#keyParts + 1] = '(' .. f .. ' and tostring(' .. f .. ") or 'n') .. '|'"
 		else
 			keyParts = nil
 			break
@@ -966,14 +1069,15 @@ local function buildStructOps(T)
 		mkSrc = 'local MK = function(v) return ' .. tconcat(keyParts, ' .. ') .. ' end'
 	end
 	local src = tconcat({
-		'local setmetatable, ieq, ceq, dup, intKey, wideKey, U = ...',
+		'local setmetatable, tostring, ieq, ceq, dup, intKey, wideKey, U = ...',
 		'\3',
 		mkSrc,
 		'local Z = function() return setmetatable({' .. structEntries(zslots, znamed, slots) .. '}, ' .. mt .. ') end',
 		'local C = function(x, mt) return setmetatable({' .. structEntries(cslots, cnamed, slots) .. '}, mt or ' .. mt .. ') end',
 		'local CP = function(d, s) ' .. tconcat(cpparts, '; ') .. ' return d end',
+		'local CL = function(d) ' .. tconcat(clparts, '; ') .. ' return d end',
 		'local EQ = function(a, b) return ' .. (#eqparts > 0 and tconcat(eqparts, ' and ') or 'true') .. ' end',
-		'return Z, C, CP, EQ, MK',
+		'return Z, C, CP, CL, EQ, MK',
 	}, '\n')
 	if #ups <= maxUpvalues then
 		local names = {}
@@ -986,8 +1090,8 @@ local function buildStructOps(T)
 		src = src:gsub('\3', '', 1):gsub('\1(%d+)\2', 'U[%1]')
 	end
 	local chunk = assert(load(src, '=struct ' .. T.str))
-	local Z, C, CP, EQ, MK = chunk(setmetatable, rt.ieq, rt.ceq, rt.dupslice, intKey, wideKey, ups)
-	T.zero, T.clone, T.copy, T.eq = Z, C, CP, EQ
+	local Z, C, CP, CL, EQ, MK = chunk(setmetatable, tostring, rt.ieq, rt.ceq, rt.dupslice, intKey, wideKey, ups)
+	T.zero, T.clone, T.copy, T.clear, T.eq = Z, C, CP, CL, EQ
 	if MK then
 		T.mapkey = MK
 	else
@@ -1011,6 +1115,10 @@ local function structOps(T)
 	T.copy = function(d, s)
 		buildStructOps(T)
 		return T.copy(d, s)
+	end
+	T.clear = function(d)
+		buildStructOps(T)
+		return T.clear(d)
 	end
 	T.eq = function(a, b)
 		buildStructOps(T)
@@ -2349,12 +2457,8 @@ local CHUNK = 4096
 function rt.strbytes(s)
 	local n = #s
 	local a = tcreate(n, 0)
-	for i = 1, n, CHUNK do
-		local j = i + CHUNK - 1
-		if j > n then
-			j = n
-		end
-		tmove({ sbyte(s, i, j) }, 1, j - i + 1, i, a)
+	for i = 1, n do
+		a[i] = sbyte(s, i)
 	end
 	return { a, 1, n, n }
 end
@@ -2435,18 +2539,27 @@ local function boundsPanic(msg)
 	rt.panic(rt.runtimeError(msg))
 end
 
+function rt.mkslice0(n, c)
+	if c == nil or c < n then
+		c = n
+	end
+	return { tcreate(c, 0), 1, n, c }
+end
+
 function rt.mkslice(n, c, z)
 	if c == nil or c < n then
 		c = n
 	end
 	local a = tcreate(c, 0)
-	if type(z) == 'function' then
-		for i = 1, c do
-			a[i] = z()
-		end
-	elseif z ~= nil then
-		for i = 1, c do
-			a[i] = z
+	if n > 0 and z ~= nil then
+		if type(z) == 'function' then
+			for i = 1, n do
+				a[i] = z()
+			end
+		else
+			for i = 1, n do
+				a[i] = z
+			end
 		end
 	end
 	return { a, 1, n, c }
@@ -2493,6 +2606,23 @@ local function zeroSpare(s, hi, z)
 			end
 		end
 	end
+end
+
+function rt.slice0(s, lo, hi)
+	lo = lo or 0
+	if s == nil then
+		if lo == 0 and (hi == nil or hi == 0) then
+			return nil
+		end
+		boundsPanic('slice bounds out of range')
+	end
+	if hi == nil then
+		hi = s[3]
+	end
+	if lo < 0 or hi < lo or hi > s[4] then
+		boundsPanic(sformat('slice bounds out of range [%d:%d] with capacity %d', lo, hi, s[4]))
+	end
+	return { s[1], s[2] + lo, hi - lo, s[4] - lo }
 end
 
 function rt.slice(s, lo, hi, z)
@@ -2569,7 +2699,9 @@ end
 
 function rt.append1(s, v, E)
 	if s == nil then
-		return { { v }, 1, 1, 1 }
+		local a = tcreate(2, 0)
+		a[1] = v
+		return { a, 1, 1, 2 }
 	end
 	local n, c = s[3], s[4]
 	if n < c then
@@ -2714,6 +2846,23 @@ function rt.pushstr(s, str)
 	return rt.pushslice(s, #str > 0 and rt.strbytes(str) or nil)
 end
 
+function rt.reslice0(s, lo, hi)
+	if s == nil then
+		return rt.slice0(s, lo, hi)
+	end
+	lo = lo or 0
+	if hi == nil then
+		hi = s[3]
+	end
+	if lo < 0 or hi < lo or hi > s[4] then
+		boundsPanic(sformat('slice bounds out of range [%d:%d] with capacity %d', lo, hi, s[4]))
+	end
+	s[2] = s[2] + lo
+	s[3] = hi - lo
+	s[4] = s[4] - lo
+	return s
+end
+
 function rt.reslice(s, lo, hi, z)
 	if s == nil then
 		return rt.slice(s, lo, hi)
@@ -2800,14 +2949,16 @@ function rt.copystr(dst, s)
 end
 
 function rt.sclear(s, z)
-	if s == nil then
+	if s == nil or s[3] == 0 then
 		return
 	end
-	local a, o = s[1], s[2]
-	for i = 0, s[3] - 1 do
-		if type(z) == 'function' then
+	local a, o, n = s[1], s[2], s[3]
+	if type(z) == 'function' then
+		for i = 0, n - 1 do
 			a[o + i] = z()
-		else
+		end
+	else
+		for i = 0, n - 1 do
 			a[o + i] = z
 		end
 	end
@@ -2982,12 +3133,10 @@ function rt.mlen(m)
 end
 
 function rt.mclear(m)
-	if m == nil then
+	if m == nil or m[LEN] == 0 then
 		return
 	end
-	for k in next, m do
-		m[k] = nil
-	end
+	tclear(m)
 	m[LEN] = 0
 end
 
@@ -3079,6 +3228,42 @@ function rt.mgetp(m, k, MT)
 		return info.zero()
 	end
 	return decodeVal(info, v)
+end
+
+function rt.mget2n(m, k)
+	if m == nil then
+		return nil, false
+	end
+	local v = m[k]
+	if v == nil then
+		return nil, false
+	end
+	return v or nil, true
+end
+
+function rt.mget2i(m, k)
+	if m == nil then
+		return nil, false
+	end
+	local v = m[k]
+	if v == nil then
+		return nil, false
+	end
+	if v == NIL then
+		return nil, true
+	end
+	return v, true
+end
+
+function rt.mget2v(m, k, z)
+	if m == nil then
+		return z, false
+	end
+	local v = m[k]
+	if v == nil then
+		return z, false
+	end
+	return v, true
 end
 
 function rt.mget2(m, k, MT)
@@ -3256,7 +3441,8 @@ function rt.ikey(v)
 	end
 	local mt = getmetatable(v)
 	if mt and mt.__isval then
-		return rt.serialize(mt.__struct, v)
+		local st = mt.__struct
+		return '\0' .. st.id .. '|' .. st.mapkey(v)
 	end
 	return v
 end
@@ -3414,7 +3600,14 @@ function rt.runmain(f, ...)
 			g = dequeue()
 		end
 		current = g
+		local savedDf, savedTop, savedPanic = dfStack, rt.dfn, curpanic
+		if g.df == nil then
+			g.df, g.dfn = {}, 0
+		end
+		dfStack, rt.dfn, curpanic = g.df, g.dfn, g.panic
 		local ok, err = coroutine.resume(g.co)
+		g.df, g.dfn, g.panic = dfStack, rt.dfn, curpanic
+		dfStack, rt.dfn, curpanic = savedDf, savedTop, savedPanic
 		current = nil
 		if not ok then
 			if getmetatable(err) == rt.ExitError then

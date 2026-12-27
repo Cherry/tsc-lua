@@ -447,7 +447,7 @@ func (fc *funcCtx) store(w *writer, lv lvalue, val string) {
 			return
 		}
 		m, k := lv.m, lv.key
-		if !isSimple(m) || (!isSimple(k) && !isLiteral(k)) || strings.Contains(v, m) {
+		if !isSimple(m) || (!isSimple(k) && !isLiteral(k)) || strings.Contains(v, m) || hasCall(v) {
 			w.line("mset(%s, %s, %s)", m, k, v)
 			return
 		}
@@ -486,6 +486,17 @@ func (fc *funcCtx) assign(w *writer, s *ast.AssignStmt) {
 			return
 		}
 		lv := fc.lvalueOf(s.Lhs[0], false)
+		// In-place zeroing: `*f = T{}` resets fields directly without allocating a throwaway struct.
+		if lv.copy && isStructType(lv.typ) && !fc.e.c.isNativeType(lv.typ) {
+			if cl, ok := unparen(s.Rhs[0]).(*ast.CompositeLit); ok && len(cl.Elts) == 0 {
+				fc.flushInto(w)
+				for _, st := range lv.setup {
+					w.line("%s", st)
+				}
+				w.line("%s.clear(%s)", prefix(fc.typeExpr(lv.typ)), lv.code)
+				return
+			}
+		}
 		var val string
 		if lv.kind == "blank" {
 			val = fc.expr(s.Rhs[0])
@@ -586,6 +597,18 @@ func (fc *funcCtx) multiValue(e ast.Expr, lhs []ast.Expr) string {
 }
 
 func (fc *funcCtx) mapRead2(m, k string, mt *types.Map) string {
+	if !fc.mapStoresPairs(mt) {
+		switch valueKind(mt.Elem()) {
+		case "nilable":
+			return fmt.Sprintf("rt.mget2n(%s, %s)", m, k)
+		case "iface":
+			return fmt.Sprintf("rt.mget2i(%s, %s)", m, k)
+		case "plain":
+			if z := fc.simpleZero(mt.Elem()); z != "" {
+				return fmt.Sprintf("rt.mget2v(%s, %s, %s)", m, k, z)
+			}
+		}
+	}
 	return fmt.Sprintf("rt.mget2(%s, %s, %s)", m, k, fc.mapDesc(mt))
 }
 
@@ -1060,6 +1083,55 @@ func (fc *funcCtx) rangeStmt(w *writer, s *ast.RangeStmt, label string) {
 			}
 		}
 	case *types.Slice, *types.Array, *types.Pointer:
+		if se, ok := unparen(s.X).(*ast.SliceExpr); ok && !se.Slice3 {
+			if baseU, ok := coreType(fc.typeOf(se.X)).(*types.Slice); ok && (se.High == nil || fc.zeroArg(baseU.Elem()) == "nil") {
+				elemT := baseU.Elem()
+				bx := fc.expr(se.X)
+				lo := "0"
+				if se.Low != nil {
+					lo = asLuaNumber(fc.expr(se.Low), fc.typeOf(se.Low))
+				}
+				hi := ""
+				if se.High != nil {
+					hi = asLuaNumber(fc.expr(se.High), fc.typeOf(se.High))
+				}
+				fc.flushInto(w)
+				sv, iv := fc.e.newTmp("s"), fc.e.newTmp("i")
+				av, ov, nv := fc.e.newTmp("a"), fc.e.newTmp("o"), fc.e.newTmp("n")
+				lov, hiv := fc.e.newTmp("lo"), fc.e.newTmp("hi")
+				emitLine(w, fmt.Sprintf("local %s = %s", sv, bx))
+				w.line("local %s, %s, %s = E, 1, 0", av, ov, nv)
+				w.line("local %s = %s", lov, lo)
+				if hi != "" {
+					w.line("local %s = %s", hiv, hi)
+				}
+				w.line("if %s ~= nil then", sv)
+				w.indent++
+				if hi == "" {
+					w.line("local %s = %s[3]", hiv, sv)
+				}
+				w.line("if %s < 0 or %s < %s or %s > %s[4] then rt.panic(rt.runtimeError('slice bounds out of range')) end", lov, hiv, lov, hiv, sv)
+				w.line("%s, %s, %s = %s[1], %s[2] + %s, %s - %s", av, ov, nv, sv, sv, lov, hiv, lov)
+				w.indent--
+				if hi != "" {
+					w.line("elseif %s ~= 0 or %s ~= 0 then", lov, hiv)
+				} else {
+					w.line("elseif %s ~= 0 then", lov)
+				}
+				w.indent++
+				w.line("rt.panic(rt.runtimeError('slice bounds out of range'))")
+				w.indent--
+				w.line("end")
+				w.line("for %s = 0, %s - 1 do", iv, nv)
+				w.indent++
+				if hasVal {
+					bindVars(w, iv, fmt.Sprintf("%s[%s + %s]", av, ov, iv), elemT, true)
+				} else {
+					bindVars(w, iv, "", nil, false)
+				}
+				break
+			}
+		}
 		x := fc.expr(s.X)
 		fc.flushInto(w)
 		sv := fc.e.newTmp("s")
@@ -1448,13 +1520,14 @@ func (fc *funcCtx) switchStmt(w *writer, s *ast.SwitchStmt, label string) {
 	}
 	l := fc.pushLoop(label, false)
 	tag := ""
+	tagExpr := ""
 	var tagT types.Type
 	if s.Tag != nil {
 		tagT = fc.typeOf(s.Tag)
 		tag = fc.e.newTmp("sw")
-		v := fc.expr(s.Tag)
+		tagExpr = fc.expr(s.Tag)
 		fc.flushInto(w)
-		emitLine(w, fmt.Sprintf("local %s = %s", tag, v))
+		emitLine(w, fmt.Sprintf("local %s = %s", tag, tagExpr))
 	}
 	hasFall := false
 	for _, c := range s.Body.List {
@@ -1477,8 +1550,8 @@ func (fc *funcCtx) switchStmt(w *writer, s *ast.SwitchStmt, label string) {
 		return strings.Join(parts, " or ")
 	}
 	clauses := s.Body.List
-	if tag != "" && fc.switchTree(w, tag, tagT, clauses) {
-		// Emitted as a binary search with gotos.
+	if tag != "" && fc.switchTree(w, tag, tagExpr, tagT, clauses) {
+		// Emitted as a lookup table or binary search with gotos.
 	} else if !hasFall {
 		first := true
 		var def *ast.CaseClause
@@ -1560,18 +1633,235 @@ func (fc *funcCtx) switchStmt(w *writer, s *ast.SwitchStmt, label string) {
 // switchTreeMin is the number of case values from which an integer switch becomes a tree.
 const switchTreeMin = 8
 
-// switchTree emits a switch over integer constants as a binary search that jumps to the case
-// body, instead of a linear if/elseif chain: Go compiles large switches to jump tables, and
-// the compiler switches over hundreds of node kinds and characters.
-func (fc *funcCtx) switchTree(w *writer, tag string, tagT types.Type, clauses []ast.Stmt) bool {
+// switchTableMin is the number of case values from which a pure return switch becomes a lookup table.
+const switchTableMin = 4
+
+type switchCaseVal struct {
+	value  int64
+	clause int
+}
+
+// switchTable emits a constant-integer switch whose cases all return either constants or indexed
+// slots of the same simple base variable as a single O(1) hoisted table lookup (FN[k][tag]).
+func (fc *funcCtx) switchTable(w *writer, tag, tagExpr string, values []switchCaseVal, clauses []ast.Stmt, defaultClause int) bool {
+	if len(values) < switchTableMin || fc.inRangeFn > 0 || (fc.hasDefer && !fc.hoistedDefer) ||
+		fc.sig == nil || fc.sig.Results().Len() != 1 {
+		return false
+	}
+	resT := fc.sig.Results().At(0).Type()
+	// Check whether every non-default clause is a single `return <expr>` without fallthrough.
+	clauseExpr := make([]string, len(clauses))
+	clauseSingleRet := make([]bool, len(clauses))
+	clauseSingleVal := make([]int64, len(clauses))
+	clauseValCount := make([]int, len(clauses))
+	for _, v := range values {
+		clauseSingleVal[v.clause] = v.value
+		clauseValCount[v.clause]++
+	}
+	hasFallthrough := false
+	for _, c := range clauses {
+		cc := c.(*ast.CaseClause)
+		if len(cc.Body) > 0 {
+			if br, ok := cc.Body[len(cc.Body)-1].(*ast.BranchStmt); ok && br.Tok == token.FALLTHROUGH {
+				hasFallthrough = true
+				break
+			}
+		}
+	}
+	allSingleRet := true
+	preLen := len(fc.pre)
+	for i, c := range clauses {
+		if i == defaultClause {
+			continue
+		}
+		cc := c.(*ast.CaseClause)
+		if len(cc.Body) != 1 {
+			allSingleRet = false
+			continue
+		}
+		ret, ok := cc.Body[0].(*ast.ReturnStmt)
+		if !ok || len(ret.Results) != 1 {
+			allSingleRet = false
+			continue
+		}
+		code := fc.convertExpr(ret.Results[0], resT)
+		if len(fc.pre) != preLen {
+			fc.pre = fc.pre[:preLen]
+			allSingleRet = false
+			continue
+		}
+		clauseExpr[i] = code
+		clauseSingleRet[i] = true
+	}
+
+	// Mode 1: every non-default clause returns a constant literal (bool, number, or string).
+	if allSingleRet {
+		allConst, allTrue, allFalse, anyNilOrFalse := true, true, true, false
+		for i := range clauses {
+			if i == defaultClause {
+				continue
+			}
+			code := clauseExpr[i]
+			if code == "nil" {
+				allConst = false
+				break
+			}
+			isStr := len(code) >= 2 && code[0] == '\'' && code[len(code)-1] == '\'' && !strings.ContainsAny(code[1:len(code)-1], "'\\\n\r")
+			isNegNum := len(code) >= 4 && code[0] == '(' && code[1] == '-' && code[len(code)-1] == ')' && isLiteral(code[2:len(code)-1])
+			if !isLiteral(code) && !isStr && !isNegNum {
+				allConst = false
+				break
+			}
+			if code != "true" {
+				allTrue = false
+			}
+			if code != "false" {
+				allFalse = false
+			}
+			if code == "false" {
+				anyNilOrFalse = true
+			}
+		}
+		if allConst && (allTrue || allFalse || !anyNilOrFalse) {
+			var entries []string
+			for _, v := range values {
+				val := clauseExpr[v.clause]
+				if allFalse {
+					val = "true"
+				}
+				entries = append(entries, fmt.Sprintf("[%d]=%s", v.value, val))
+			}
+			fc.e.hoisted = append(fc.e.hoisted, "{"+strings.Join(entries, ", ")+"}")
+			slot := len(fc.e.hoisted)
+			if allTrue {
+				w.line("if FN[%d][%s] then do return true end end", slot, tag)
+			} else if allFalse {
+				w.line("if FN[%d][%s] then do return false end end", slot, tag)
+			} else {
+				rv := fc.e.newTmp("r")
+				w.line("local %s = FN[%d][%s]", rv, slot, tag)
+				w.line("if %s ~= nil then do return %s end end", rv, rv)
+			}
+			if defaultClause >= 0 {
+				fc.stmts(w, clauses[defaultClause].(*ast.CaseClause).Body)
+			}
+			return true
+		}
+	}
+
+	// Mode 2: clauses returning `<sameBase>[<constSlot>]` (with optional redundant cast guard)
+	// become an O(1) hoisted slot table lookup; up to a few non-slot clauses (without fallthrough)
+	// can follow as a short if/elseif chain (e.g. Node.Text, Node.Expression).
+	if hasFallthrough {
+		return false
+	}
+	base := ""
+	clauseSlot := make([]string, len(clauses))
+	for i := range clauses {
+		if i == defaultClause || !clauseSingleRet[i] {
+			continue
+		}
+		code := clauseExpr[i]
+		m := slotRef.FindStringSubmatch(code)
+		if m == nil {
+			continue
+		}
+		b, sl := m[1], m[2]
+		if !isSimple(b) {
+			if clauseValCount[i] != 1 || tagExpr == "" || !wrappedInParens(b) {
+				continue
+			}
+			inner := b[1 : len(b)-1]
+			wantPrefix := fmt.Sprintf("(%s ~= %d) and rt.panic(", tagExpr, clauseSingleVal[i])
+			if !strings.HasPrefix(inner, wantPrefix) {
+				continue
+			}
+			orIdx := strings.LastIndex(inner, ") or ")
+			if orIdx < 0 {
+				continue
+			}
+			b = inner[orIdx+5:]
+			if !isSimple(b) {
+				continue
+			}
+		}
+		if base == "" {
+			base = b
+		} else if b != base {
+			continue
+		}
+		clauseSlot[i] = sl
+	}
+	if base == "" {
+		return false
+	}
+	var tableVals []switchCaseVal
+	restCount := 0
+	for _, v := range values {
+		if clauseSlot[v.clause] != "" {
+			tableVals = append(tableVals, v)
+		} else {
+			restCount++
+		}
+	}
+	if len(tableVals) < switchTableMin || (restCount > 0 && (restCount > 12 || len(tableVals) < restCount)) {
+		return false
+	}
+	var entries []string
+	for _, v := range tableVals {
+		entries = append(entries, fmt.Sprintf("[%d]=%s", v.value, clauseSlot[v.clause]))
+	}
+	fc.e.hoisted = append(fc.e.hoisted, "{"+strings.Join(entries, ", ")+"}")
+	slot := len(fc.e.hoisted)
+	sv := fc.e.newTmp("sl")
+	w.line("local %s = FN[%d][%s]", sv, slot, tag)
+	w.line("if %s ~= nil then do return %s[%s] end end", sv, base, sv)
+	if restCount > 0 {
+		first := true
+		for i, c := range clauses {
+			if i == defaultClause || clauseSlot[i] != "" {
+				continue
+			}
+			var conds []string
+			for _, v := range values {
+				if v.clause == i {
+					conds = append(conds, fmt.Sprintf("%s == %d", tag, v.value))
+				}
+			}
+			if len(conds) == 0 {
+				continue
+			}
+			kw := "elseif"
+			if first {
+				kw = "if"
+				first = false
+			}
+			w.line("%s %s then", kw, strings.Join(conds, " or "))
+			w.indent++
+			fc.stmts(w, c.(*ast.CaseClause).Body)
+			w.indent--
+		}
+		if defaultClause >= 0 {
+			w.line("else")
+			w.indent++
+			fc.stmts(w, clauses[defaultClause].(*ast.CaseClause).Body)
+			w.indent--
+		}
+		w.line("end")
+	} else if defaultClause >= 0 {
+		fc.stmts(w, clauses[defaultClause].(*ast.CaseClause).Body)
+	}
+	return true
+}
+
+// switchTree emits a switch over integer constants as a lookup table or binary search that jumps
+// to the case body, instead of a linear if/elseif chain: Go compiles large switches to jump tables,
+// and the compiler switches over hundreds of node kinds and characters.
+func (fc *funcCtx) switchTree(w *writer, tag, tagExpr string, tagT types.Type, clauses []ast.Stmt) bool {
 	if b, ok := tagT.Underlying().(*types.Basic); !ok || b.Info()&types.IsInteger == 0 {
 		return false
 	}
-	type caseValue struct {
-		value  int64
-		clause int
-	}
-	var values []caseValue
+	var values []switchCaseVal
 	defaultClause := -1
 	for i, c := range clauses {
 		cc := c.(*ast.CaseClause)
@@ -1592,13 +1882,19 @@ func (fc *funcCtx) switchTree(w *writer, tag string, tagT types.Type, clauses []
 			if !ok {
 				return false
 			}
-			values = append(values, caseValue{v, i})
+			values = append(values, switchCaseVal{v, i})
 		}
+	}
+	if len(values) < switchTableMin {
+		return false
+	}
+	slices.SortFunc(values, func(a, b switchCaseVal) int { return cmp.Compare(a.value, b.value) })
+	if fc.switchTable(w, tag, tagExpr, values, clauses, defaultClause) {
+		return true
 	}
 	if len(values) < switchTreeMin {
 		return false
 	}
-	slices.SortFunc(values, func(a, b caseValue) int { return cmp.Compare(a.value, b.value) })
 
 	// Binary search on the tag that jumps straight to the clause's label. Bodies follow in
 	// source order, each in its own block so a goto never enters a local's scope, and a body
@@ -1610,8 +1906,8 @@ func (fc *funcCtx) switchTree(w *writer, tag string, tagT types.Type, clauses []
 	if defaultClause >= 0 {
 		missing = label(defaultClause)
 	}
-	var search func(vals []caseValue)
-	search = func(vals []caseValue) {
+	var search func(vals []switchCaseVal)
+	search = func(vals []switchCaseVal) {
 		if len(vals) <= 4 {
 			for _, v := range vals {
 				w.line("if %s == %d then goto %s end", tag, v.value, label(v.clause))
@@ -1861,7 +2157,7 @@ func (fc *funcCtx) deferStmt(w *writer, s *ast.DeferStmt) {
 	if len(args) > 0 {
 		fn = fmt.Sprintf("rt.thunk(%s, %s)", fn, strings.Join(args, ", "))
 	}
-	emitLine(w, fmt.Sprintf("%s[#%s + 1] = %s", fc.deferVar, fc.deferVar, fn))
+	emitLine(w, fmt.Sprintf("rt.defer(%s)", fn))
 }
 
 // callThunk evaluates a call's function value and arguments now, returning code for

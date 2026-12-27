@@ -55,8 +55,22 @@ type pkgEmitter struct {
 	methods writer // method dispatch tables (after functions exist)
 	hasInit bool
 
-	localTypes int      // slots in the module's LT cache of function-local types
-	hoisted    []string // function literals that capture nothing, defined once in the module's FN table
+	localTypes   int            // slots in the module's LT cache of function-local types
+	hoisted      []string       // function literals that capture nothing, defined once in the module's FN table
+	hoistedCache map[string]int // deduplicated hoisted helpers (e.g. specialized core slice helpers)
+}
+
+func (e *pkgEmitter) hoistCached(key, code string) int {
+	if e.hoistedCache == nil {
+		e.hoistedCache = map[string]int{}
+	}
+	if idx, ok := e.hoistedCache[key]; ok {
+		return idx
+	}
+	e.hoisted = append(e.hoisted, code)
+	idx := len(e.hoisted)
+	e.hoistedCache[key] = idx
+	return idx
 }
 
 func (c *Compiler) emitPackage(p *packages.Package) string {
@@ -110,7 +124,7 @@ func (c *Compiler) emitPackage(p *packages.Package) string {
 // Local aliases for hot runtime helpers, shared by every generated module.
 const prologue = `local setmetatable, getmetatable, rawget, type, select, error = setmetatable, getmetatable, rawget, type, select, error
 local sbyte, ssub, fmod, LEN, E, NIL, NILKEY = string.byte, string.sub, math.fmod, rt.LEN, rt.E, rt.NIL, rt.NILKEY
-local append, append1, mkslice, slice, mset, nn = rt.append, rt.append1, rt.mkslice, rt.slice, rt.mset, rt.nn
+local append, append1, mkslice, mkslice0, slice, slice0, mset, nn = rt.append, rt.append1, rt.mkslice, rt.mkslice0, rt.slice, rt.slice0, rt.mset, rt.nn
 local ieq, box, typeof, idiv, call = rt.ieq, rt.box, rt.typeof, rt.idiv, rt.call
 local band, bor, bxor, bnot, lshift, rshift, arshift, tobit = bit.band, bit.bor, bit.bxor, bit.bnot, bit.lshift, bit.rshift, bit.arshift, bit.tobit
 local floor, imul, udiv, I64, U64 = math.floor, rt.imul, rt.udiv, rt.I64, rt.U64

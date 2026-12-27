@@ -119,12 +119,41 @@ func wrappedInParens(code string) bool {
 }
 
 // isSimple reports whether an expression can be evaluated multiple times without
-// side effects or significant cost (identifiers and field chains).
+// side effects or significant cost (identifiers, field chains, and constant slot chains).
 func isSimple(s string) bool {
-	if !isPrefixExp(s) {
+	i, n := 0, len(s)
+	ident := func() bool {
+		start := i
+		for i < n && (s[i] == '_' || s[i] >= 'a' && s[i] <= 'z' || s[i] >= 'A' && s[i] <= 'Z' || (i > start && s[i] >= '0' && s[i] <= '9')) {
+			i++
+		}
+		return i > start
+	}
+	if !ident() {
 		return false
 	}
-	return !strings.ContainsAny(s, "([:")
+	for i < n {
+		switch s[i] {
+		case '.':
+			i++
+			if !ident() {
+				return false
+			}
+		case '[':
+			i++
+			start := i
+			for i < n && s[i] >= '0' && s[i] <= '9' {
+				i++
+			}
+			if i == start || i >= n || s[i] != ']' {
+				return false
+			}
+			i++
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // ---------------------------------------------------------------------------
@@ -412,6 +441,7 @@ func fieldPathType(t types.Type, path []int) types.Type {
 // interface dispatch on recv, or a static call of fn with typeArgs and recv.
 type methodTarget struct {
 	fnObj    *types.Func // static callee, for inlining
+	recvType types.Type  // receiver type for specialized intrinsics (e.g. core.Arena[T].New)
 	iface    bool
 	recv     string
 	fn       string
@@ -489,7 +519,7 @@ func (fc *funcCtx) methodTargetOf(se *ast.SelectorExpr, sel *types.Selection) me
 			}
 		}
 	}
-	return methodTarget{fnObj: fn, fn: fc.funcRef(fn), recv: recv, typeArgs: targs, name: fn.Name()}
+	return methodTarget{fnObj: fn, recvType: t, fn: fc.funcRef(fn), recv: recv, typeArgs: targs, name: fn.Name()}
 }
 
 func (c *Compiler) mutatedRecv(fn *types.Func) bool {
@@ -532,6 +562,25 @@ func (fc *funcCtx) formatMethodCall(mt methodTarget, args []string) string {
 	}
 	if mt.iface {
 		return fmt.Sprintf("%s:%s(%s)", prefix(mt.recv), methodKey(mt.name), strings.Join(args, ", "))
+	}
+	// Inline (*core.Arena[T]).New() directly to T.zero() when T is a concrete type:
+	// Lua structs are already heap tables, so Arena slab allocation is pure overhead and
+	// megamorphic across 100+ AST/checker types.
+	if mt.fnObj != nil && len(args) == 0 && mt.name == "New" && isSimple(mt.recv) &&
+		mt.fnObj.Pkg() != nil && mt.fnObj.Pkg().Path() == "github.com/microsoft/TypeScript/tsc/internal/core" {
+		rt := mt.recvType
+		if p, ok := types.Unalias(rt).(*types.Pointer); ok {
+			rt = p.Elem()
+		}
+		if named, ok := types.Unalias(rt).(*types.Named); ok && named.Obj().Name() == "Arena" && named.TypeArgs().Len() == 1 {
+			elem := named.TypeArgs().At(0)
+			if !isTypeParam(elem) {
+				if isStructType(elem) || isArrayType(elem) {
+					return fc.zeroValue(elem)
+				}
+				return fmt.Sprintf("{v = %s}", fc.zeroValue(elem))
+			}
+		}
 	}
 	if mt.fnObj != nil && len(mt.typeArgs) == 0 && !mt.noInline {
 		if code, ok := fc.e.c.inlineCall(mt.fnObj, append([]string{mt.recv}, args...), fc); ok {
@@ -821,6 +870,9 @@ func (fc *funcCtx) sliceExpr(e *ast.SliceExpr) string {
 	if e.Slice3 {
 		max = asLuaNumber(fc.expr(e.Max), fc.typeOf(e.Max))
 		return fmt.Sprintf("rt.slice3(%s, %s, %s, %s%s)", x, lo, hi, max, zero)
+	}
+	if zero == "" {
+		return fmt.Sprintf("slice0(%s, %s, %s)", x, lo, hi)
 	}
 	return fmt.Sprintf("slice(%s, %s, %s%s)", x, lo, hi, zero)
 }

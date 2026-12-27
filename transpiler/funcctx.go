@@ -398,22 +398,34 @@ func (fc *funcCtx) body(w *writer, b *ast.BlockStmt) {
 	fc.hasDefer = containsDefer(b)
 	w.indent++
 	if fc.hasDefer && fc.canHoistDeferBody() {
-		// The body becomes a module-level function of the defer list and the parameters, so
-		// no closure is made per call (see the closures.go comment), and returns its results.
+		// The body becomes a module-level function of the parameters, so no closure is made per
+		// call (see the closures.go comment), and returns its results. Deferred calls live on
+		// rt's per-goroutine defer stack so common calls allocate nothing.
 		fc.hoistedDefer = true
 		fc.deferVar = fc.e.newTmp("df")
-		args := append([]string{fc.deferVar}, fc.params...)
 		bw := &writer{}
-		bw.line("function(%s)", strings.Join(args, ", "))
+		bw.line("function(%s)", strings.Join(fc.params, ", "))
 		bw.indent++
 		fc.stmts(bw, b.List)
 		bw.indent--
 		bw.raw("end")
 		fc.e.hoisted = append(fc.e.hoisted, reindent(bw.b.String()))
 		bodyIndex := len(fc.e.hoisted)
-		zero := fc.zeroResults()
-		w.line("local %s = {}", fc.deferVar)
-		w.line("return rt.finish(%s, %s, xpcall(FN[%d], rt.tb, %s))", fc.deferVar, zero, bodyIndex, strings.Join(args, ", "))
+		callArgs := fmt.Sprintf("FN[%d], rt.tb", bodyIndex)
+		if len(fc.params) > 0 {
+			callArgs += ", " + strings.Join(fc.params, ", ")
+		}
+		w.line("local %s = rt.dfn", fc.deferVar)
+		switch fc.sig.Results().Len() {
+		case 0:
+			w.line("return rt.finish0(%s, xpcall(%s))", fc.deferVar, callArgs)
+		case 1:
+			w.line("return rt.finish1(%s, %s, xpcall(%s))", fc.deferVar, fc.zeroResults(), callArgs)
+		case 2:
+			w.line("return rt.finish2(%s, %s, xpcall(%s))", fc.deferVar, fc.zeroResults(), callArgs)
+		default:
+			w.line("return rt.finish(%s, %s, xpcall(%s))", fc.deferVar, fc.zeroResults(), callArgs)
+		}
 	} else if fc.hasDefer {
 		if !fc.namedRes && fc.sig != nil && fc.sig.Results().Len() > 0 {
 			for i := 0; i < fc.sig.Results().Len(); i++ {
@@ -423,7 +435,7 @@ func (fc *funcCtx) body(w *writer, b *ast.BlockStmt) {
 			}
 		}
 		fc.deferVar = fc.e.newTmp("df")
-		w.line("local %s = {}", fc.deferVar)
+		w.line("local %s = rt.dfn", fc.deferVar)
 		w.line("rt.rundefers(%s, xpcall(function()", fc.deferVar)
 		w.indent++
 		fc.stmts(w, b.List)
