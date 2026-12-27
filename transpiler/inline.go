@@ -291,7 +291,7 @@ func (c *Compiler) templateFor(e *pkgEmitter, fd *ast.FuncDecl, fn *types.Func) 
 	// Type descriptors (__tp_*) and temporaries computed before the expression (fc.pre) belong to
 	// the function itself and cannot move to a call site.
 	if len(code) > maxTemplate || strings.ContainsAny(strings.ReplaceAll(scan, "''", ""), "{'\"") ||
-		strings.Contains(scan, "__tp_") || len(fc.pre) > 0 {
+		strings.Contains(scan, "__tp_") || strings.Contains(scan, "FN[") || len(fc.pre) > 0 {
 		return nil
 	}
 	t := &inlineTemplate{expr: code, nparam: n, uses: make([]int, n), typeArgs: sig.TypeParams().Len(), pkg: fn.Pkg(), from: e}

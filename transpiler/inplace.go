@@ -16,8 +16,301 @@ import (
 // assignment of a freshly made header. Struct copies duplicate slice headers (see rt.lua), so
 // copies of a struct never share them.
 
+type sliceParamSummary struct {
+	hasBody         map[*types.Func]bool
+	readOnlyParams  map[*types.Func][]bool
+	directCalls     map[*types.Func][]*types.Func
+	hasIndirectCall map[*types.Func]bool
+	fieldWrites     map[*types.Func]map[*types.Var]bool
+	mutatesCache    map[*types.Func]map[*types.Var]bool
+}
+
+func (c *Compiler) analyzeSliceParams() *sliceParamSummary {
+	sum := &sliceParamSummary{
+		hasBody:         map[*types.Func]bool{},
+		readOnlyParams:  map[*types.Func][]bool{},
+		directCalls:     map[*types.Func][]*types.Func{},
+		hasIndirectCall: map[*types.Func]bool{},
+		fieldWrites:     map[*types.Func]map[*types.Var]bool{},
+		mutatesCache:    map[*types.Func]map[*types.Var]bool{},
+	}
+	type declEntry struct {
+		info *types.Info
+		fn   *types.Func
+		fd   *ast.FuncDecl
+	}
+	var decls []declEntry
+	for _, p := range c.pkgs {
+		if c.isFullNative(p.PkgPath) {
+			continue
+		}
+		info := p.TypesInfo
+		for _, f := range p.Syntax {
+			for _, d := range f.Decls {
+				fd, ok := d.(*ast.FuncDecl)
+				if !ok || fd.Body == nil {
+					continue
+				}
+				fn, ok := info.Defs[fd.Name].(*types.Func)
+				if !ok {
+					continue
+				}
+				sum.hasBody[fn] = true
+				decls = append(decls, declEntry{info, fn, fd})
+			}
+		}
+	}
+
+	// Collect call graph, indirect calls, and direct slice-field writes per function.
+	for _, de := range decls {
+		info, fn, fd := de.info, de.fn, de.fd
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.CallExpr:
+				if tv, ok := info.Types[n.Fun]; ok && tv.IsType() {
+					return true
+				}
+				callee := inplaceCallee(info, n.Fun)
+				if callee != nil {
+					sum.directCalls[fn] = append(sum.directCalls[fn], callee.Origin())
+				} else if id, ok := unparen(n.Fun).(*ast.Ident); ok {
+					if _, isBuiltin := info.Uses[id].(*types.Builtin); isBuiltin {
+						return true
+					}
+					sum.hasIndirectCall[fn] = true
+				} else {
+					sum.hasIndirectCall[fn] = true
+				}
+			case *ast.AssignStmt:
+				for _, l := range n.Lhs {
+					if se, ok := unparen(l).(*ast.SelectorExpr); ok {
+						if sel := info.Selections[se]; sel != nil && sel.Kind() == types.FieldVal {
+							if fv, ok := sel.Obj().(*types.Var); ok && sliceVar(fv) {
+								if sum.fieldWrites[fn] == nil {
+									sum.fieldWrites[fn] = map[*types.Var]bool{}
+								}
+								sum.fieldWrites[fn][fv.Origin()] = true
+							}
+						}
+					}
+				}
+			case *ast.UnaryExpr:
+				if n.Op == token.AND {
+					if se, ok := unparen(n.X).(*ast.SelectorExpr); ok {
+						if sel := info.Selections[se]; sel != nil && sel.Kind() == types.FieldVal {
+							if fv, ok := sel.Obj().(*types.Var); ok && sliceVar(fv) {
+								if sum.fieldWrites[fn] == nil {
+									sum.fieldWrites[fn] = map[*types.Var]bool{}
+								}
+								sum.fieldWrites[fn][fv.Origin()] = true
+							}
+						}
+					}
+				}
+			}
+			return true
+		})
+	}
+
+	// Identify slice parameters that are only read (never retained, returned, stored, or captured).
+	// Two passes allow forwarding to another function's read-only slice parameter.
+	for pass := 0; pass < 2; pass++ {
+		for _, de := range decls {
+			info, fn, fd := de.info, de.fn, de.fd
+			sig := fn.Type().(*types.Signature)
+			nparams := sig.Params().Len()
+			if nparams == 0 {
+				continue
+			}
+			ro := make([]bool, nparams)
+			paramIdx := map[*types.Var]int{}
+			anySlice := false
+			for i := 0; i < nparams; i++ {
+				pv := sig.Params().At(i)
+				if sliceVar(pv) && !c.captured[pv] && !c.boxed[pv] && !c.mutatedVars[pv] {
+					ro[i] = true
+					paramIdx[pv] = i
+					anySlice = true
+				}
+			}
+			if !anySlice {
+				continue
+			}
+			var stack []ast.Node
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				if n == nil {
+					stack = stack[:len(stack)-1]
+					return true
+				}
+				stack = append(stack, n)
+				id, ok := n.(*ast.Ident)
+				if !ok {
+					return true
+				}
+				pv, ok := info.Uses[id].(*types.Var)
+				if !ok {
+					return true
+				}
+				idx, tracked := paramIdx[pv]
+				if !tracked || !ro[idx] {
+					return true
+				}
+				if !isReadOnlyParamUse(info, id, stack, sum.readOnlyParams) {
+					ro[idx] = false
+				}
+				return true
+			})
+			sum.readOnlyParams[fn] = ro
+		}
+	}
+	return sum
+}
+
+func inplaceCallee(info *types.Info, fun ast.Expr) *types.Func {
+	fun = unparen(fun)
+	switch f := fun.(type) {
+	case *ast.IndexExpr:
+		fun = unparen(f.X)
+	case *ast.IndexListExpr:
+		fun = unparen(f.X)
+	}
+	switch f := fun.(type) {
+	case *ast.Ident:
+		fn, _ := info.Uses[f].(*types.Func)
+		return fn
+	case *ast.SelectorExpr:
+		if sel := info.Selections[f]; sel != nil {
+			if sel.Kind() == types.MethodVal {
+				if isInterface(sel.Recv()) {
+					return nil
+				}
+				fn, _ := sel.Obj().(*types.Func)
+				return fn
+			}
+			return nil
+		}
+		fn, _ := info.Uses[f.Sel].(*types.Func)
+		return fn
+	}
+	return nil
+}
+
+func isReadOnlyParamUse(info *types.Info, id *ast.Ident, stack []ast.Node, roMap map[*types.Func][]bool) bool {
+	// Reject uses inside defer, go, or function literals.
+	for k := len(stack) - 2; k >= 0; k-- {
+		switch stack[k].(type) {
+		case *ast.DeferStmt, *ast.GoStmt, *ast.FuncLit:
+			return false
+		}
+	}
+	i := len(stack) - 2
+	for i >= 0 {
+		if _, ok := stack[i].(*ast.ParenExpr); !ok {
+			break
+		}
+		i--
+	}
+	if i < 0 {
+		return false
+	}
+	child := ast.Node(id)
+	if i+1 < len(stack) {
+		child = stack[i+1]
+	}
+	switch p := stack[i].(type) {
+	case *ast.IndexExpr:
+		return p.X == child
+	case *ast.RangeStmt:
+		return p.X == child
+	case *ast.BinaryExpr:
+		other := p.Y
+		if p.Y == child {
+			other = p.X
+		}
+		return (p.Op == token.EQL || p.Op == token.NEQ) && info.Types[other].IsNil()
+	case *ast.SliceExpr:
+		// Slicing a read-only param is safe if used directly in range (does not retain header).
+		if p.X == child && i > 0 {
+			if rs, ok := stack[i-1].(*ast.RangeStmt); ok && rs.X == p {
+				return true
+			}
+		}
+		return false
+	case *ast.CallExpr:
+		if cid, ok := unparen(p.Fun).(*ast.Ident); ok {
+			if b, ok := info.Uses[cid].(*types.Builtin); ok {
+				switch b.Name() {
+				case "len", "cap", "copy":
+					return true
+				case "append":
+					return p.Ellipsis.IsValid() && len(p.Args) > 1 && p.Args[len(p.Args)-1] == child
+				}
+			}
+		}
+		if p.Ellipsis.IsValid() {
+			return false
+		}
+		callee := inplaceCallee(info, p.Fun)
+		if callee == nil {
+			return false
+		}
+		ro := roMap[callee.Origin()]
+		if ro == nil {
+			return false
+		}
+		for ai, arg := range p.Args {
+			if arg == child {
+				return ai < len(ro) && ro[ai]
+			}
+		}
+		return false
+	}
+	return false
+}
+
+func (s *sliceParamSummary) canMutateField(fn *types.Func, field *types.Var) bool {
+	fn = fn.Origin()
+	field = field.Origin()
+	if m := s.mutatesCache[fn]; m != nil {
+		if res, ok := m[field]; ok {
+			return res
+		}
+	}
+	visited := map[*types.Func]bool{}
+	queue := []*types.Func{fn}
+	visited[fn] = true
+	mutates := false
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if s.hasIndirectCall[cur] || (s.fieldWrites[cur] != nil && s.fieldWrites[cur][field]) {
+			mutates = true
+			break
+		}
+		if !s.hasBody[cur] {
+			// External / native function without analyzed body: conservatively assume it could mutate.
+			if cur.Pkg() == nil || cur.Pkg().Path() != "github.com/microsoft/TypeScript/tsc/internal/core" {
+				mutates = true
+				break
+			}
+		}
+		for _, next := range s.directCalls[cur] {
+			if !visited[next] {
+				visited[next] = true
+				queue = append(queue, next)
+			}
+		}
+	}
+	if s.mutatesCache[fn] == nil {
+		s.mutatesCache[fn] = map[*types.Var]bool{}
+	}
+	s.mutatesCache[fn][field] = mutates
+	return mutates
+}
+
 func (c *Compiler) analyzeInPlaceSlices() {
 	c.sliceEscapes = map[*types.Var]bool{}
+	sum := c.analyzeSliceParams()
 	for _, p := range c.pkgs {
 		if c.isFullNative(p.PkgPath) {
 			continue
@@ -31,7 +324,7 @@ func (c *Compiler) analyzeInPlaceSlices() {
 					return true
 				}
 				stack = append(stack, n)
-				c.inPlaceNode(info, n, stack)
+				c.inPlaceNode(info, n, stack, sum)
 				return true
 			})
 		}
@@ -72,17 +365,17 @@ func (c *Compiler) escape(v *types.Var) {
 	}
 }
 
-func (c *Compiler) inPlaceNode(info *types.Info, n ast.Node, stack []ast.Node) {
+func (c *Compiler) inPlaceNode(info *types.Info, n ast.Node, stack []ast.Node, sum *sliceParamSummary) {
 	switch n := n.(type) {
 	case *ast.SelectorExpr:
 		if sel := info.Selections[n]; sel != nil && sel.Kind() == types.FieldVal {
 			if v, ok := sel.Obj().(*types.Var); ok && sliceVar(v) {
-				c.classifySliceUse(info, n, v, stack)
+				c.classifySliceUse(info, n, v, stack, sum)
 			}
 		}
 	case *ast.Ident:
 		if v, ok := info.Uses[n].(*types.Var); ok && sliceVar(v) && !v.IsField() {
-			c.classifySliceUse(info, n, v, stack)
+			c.classifySliceUse(info, n, v, stack, sum)
 		}
 		if v, ok := info.Defs[n].(*types.Var); ok && sliceVar(v) && !v.IsField() && len(stack) >= 3 {
 			switch stack[len(stack)-2].(type) {
@@ -97,7 +390,7 @@ func (c *Compiler) inPlaceNode(info *types.Info, n ast.Node, stack []ast.Node) {
 				c.escape(v)
 			case *ast.AssignStmt, *ast.ValueSpec:
 				// Declarations store their initial value.
-				c.classifySliceUse(info, n, v, stack)
+				c.classifySliceUse(info, n, v, stack, sum)
 			default:
 				c.escape(v)
 			}
@@ -118,7 +411,7 @@ func (c *Compiler) inPlaceNode(info *types.Info, n ast.Node, stack []ast.Node) {
 
 // classifySliceUse marks v as escaping unless the use e (which reads or writes v) is one that
 // cannot hold on to v's header.
-func (c *Compiler) classifySliceUse(info *types.Info, e ast.Expr, v *types.Var, stack []ast.Node) {
+func (c *Compiler) classifySliceUse(info *types.Info, e ast.Expr, v *types.Var, stack []ast.Node, sum *sliceParamSummary) {
 	// stack ends with e (or, for a field selector's Sel, with the selector).
 	i := len(stack) - 2
 	for i >= 0 {
@@ -157,6 +450,21 @@ func (c *Compiler) classifySliceUse(info *types.Info, e ast.Expr, v *types.Var, 
 					}
 				}
 			}
+		}
+		if !p.Ellipsis.IsValid() && !inDeferOrGo(stack, i) {
+			if callee := inplaceCallee(info, p.Fun); callee != nil {
+				ro := sum.readOnlyParams[callee.Origin()]
+				for ai, arg := range p.Args {
+					if arg == child && ai < len(ro) && ro[ai] {
+						if !v.IsField() || !sum.canMutateField(callee, v) {
+							return
+						}
+					}
+				}
+			}
+		}
+		if !v.IsField() && inReturnOnly(stack, i) {
+			return
 		}
 		c.escape(v)
 	case *ast.IndexExpr:
@@ -205,8 +513,46 @@ func (c *Compiler) classifySliceUse(info *types.Info, e ast.Expr, v *types.Var, 
 			c.escape(v)
 		}
 	default:
+		if !v.IsField() && inReturnOnly(stack, i) {
+			return
+		}
 		c.escape(v)
 	}
+}
+
+// inDeferOrGo reports whether stack[i] is the call of (or lies inside) a DeferStmt or GoStmt.
+func inDeferOrGo(stack []ast.Node, i int) bool {
+	for k := i; k >= 0; k-- {
+		switch stack[k].(type) {
+		case *ast.DeferStmt, *ast.GoStmt:
+			return true
+		case *ast.FuncLit, *ast.FuncDecl:
+			return false
+		}
+	}
+	return false
+}
+
+// inReturnOnly reports whether stack[i] lies inside a ReturnStmt of the enclosing function
+// (not inside a DeferStmt, FuncLit, or unary &) so the function is done with the local after
+// this expression is evaluated.
+func inReturnOnly(stack []ast.Node, i int) bool {
+	if _, isUnary := stack[i].(*ast.UnaryExpr); isUnary {
+		return false
+	}
+	for k := i; k >= 0; k-- {
+		switch n := stack[k].(type) {
+		case *ast.ReturnStmt:
+			return true
+		case *ast.FuncLit, *ast.FuncDecl, *ast.DeferStmt:
+			return false
+		case *ast.UnaryExpr:
+			if n.Op == token.AND {
+				return false
+			}
+		}
+	}
+	return false
 }
 
 // inPlaceLiteral checks values stored into slice fields by a struct literal.
@@ -315,6 +661,7 @@ func inPlaceForm(code string) string {
 		{"rt.appendslice(", "rt.pushslice("},
 		{"rt.appendstr(", "rt.pushstr("},
 		{"slice(", "rt.reslice("},
+		{"slice0(", "rt.reslice0("},
 		{"rt.slice3(", "rt.reslice3("},
 	} {
 		if strings.HasPrefix(code, f[0]) && wrappedInParens(code[len(f[0])-1:]) {

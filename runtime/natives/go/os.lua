@@ -565,14 +565,14 @@ rt.methods(P.File, {}, {
 function P.__readFileString(name)
 	local fh, msg = openFile(name, 'rb')
 	if not fh then
-		local st = rawStat(name, true)
-		if st and st.isdir then
-			return nil, pathError('read', name, 'is a directory', 'EISDIR')
+		local isPerm = msg and msg:find('ermission')
+		if isPerm or not (msg and msg:find('No such file')) then
+			local st = rawStat(name, true)
+			if st and st.isdir then
+				return nil, pathError('read', name, 'is a directory', 'EISDIR')
+			end
 		end
-		local code = 'ENOENT'
-		if msg and msg:find('ermission') then
-			code = 'EACCES'
-		end
+		local code = isPerm and 'EACCES' or 'ENOENT'
 		return nil, pathError('open', name, msg and msg:gsub('^.-: ', '') or 'error', code)
 	end
 	local data = fh:read('*a')

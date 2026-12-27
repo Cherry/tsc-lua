@@ -47,6 +47,7 @@ function W.install(P)
 	local POOL, FILES = key(P.Program, 'compilerCheckerPool'), key(P.Program, 'files')
 	local CHECKERS = key(P.checkerPool, 'checkers')
 	local IS_DECLARATION = key(ast.SourceFile, 'IsDeclarationFile')
+	local NODE_COUNT = key(ast.SourceFile, 'NodeCount')
 	local COUNTS = {
 		s = key(checker.Checker, 'SymbolCount'),
 		t = key(checker.Checker, 'TypeCount'),
@@ -265,18 +266,23 @@ function W.install(P)
 
 	local declarationDiagnostics = P.Program__getDeclarationDiagnosticsForFile
 
-	-- Divides the files into at most count runs of consecutive files of about equal size.
-	-- Files that import each other tend to be neighbours, and a process that checks
-	-- neighbours repeats less of what the other processes work out.
+	-- Divides the files into count runs of consecutive files. Declaration files (.d.ts) check
+	-- much faster per node than source files, while small source files still carry per-file
+	-- checking overhead.
 	local function runsOf(s, p, count)
 		local files = s.files
 		local fa, fo, n = files[1], files[2], files[3]
 		local weight, total = {}, 0
 		for i = 0, n - 1 do
-			-- A file that is not checked costs next to nothing.
 			local w = 0
-			if not P.Program__SkipTypeChecking(p, fa[fo + i], false) then
-				w = #ast.SourceFile__Text(fa[fo + i]) + 1
+			local file = fa[fo + i]
+			if not P.Program__SkipTypeChecking(p, file, false) then
+				local nodes = file[NODE_COUNT] or 0
+				if file[IS_DECLARATION] then
+					w = math.floor(nodes / 16) + 10
+				else
+					w = nodes + 250
+				end
 			end
 			weight[i] = w
 			total = total + w
@@ -391,12 +397,16 @@ function W.install(P)
 				end
 				s.copies[j] = { handle = handle, out = out }
 			end
-			-- The original takes the first run, which has the least to work out.
 			local started = native.monotime()
 			for i = runs[1][1], runs[1][2] do
 				check(i)
 			end
-			trace('the original checked %d files in %.2fs, with %d copies', runs[1][2] + 1, native.monotime() - started, #s.copies)
+			trace(
+				'the original checked %d files in %.2fs, with %d copies',
+				runs[1][2] - runs[1][1] + 1,
+				native.monotime() - started,
+				#s.copies
+			)
 			for j = 1, #s.copies do
 				local result = readResult(s, j)
 				if result ~= nil then

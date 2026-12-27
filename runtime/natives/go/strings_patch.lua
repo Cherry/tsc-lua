@@ -4,7 +4,7 @@
 -- IndexAny with an ASCII set uses a Lua character class: ASCII bytes never occur inside a
 -- multibyte UTF-8 sequence, so the first matching byte is the first matching rune.
 -- Every Builder method is listed so none of the []byte-based originals is inlined.
--- overrides: Builder__WriteString Builder__WriteByte Builder__WriteRune Builder__Write Builder__String Builder__Len Builder__Reset Builder__Grow Builder__Cap Builder__grow Builder__copyCheck IndexAny genericReplacer__lookup genericReplacer__WriteString
+-- overrides: Builder__WriteString Builder__WriteByte Builder__WriteRune Builder__Write Builder__String Builder__Len Builder__Reset Builder__Grow Builder__Cap Builder__grow Builder__copyCheck IndexAny makeASCIISet Trim TrimLeft TrimRight trimLeftByte trimRightByte trimLeftASCII trimRightASCII genericReplacer__lookup genericReplacer__WriteString
 local rt = require('rt')
 
 local tconcat, schar, sfind = table.concat, string.char, string.find
@@ -98,10 +98,188 @@ return function(P)
 		return i - 1
 	end
 
+	local sbyte, ssub = string.byte, string.sub
+
+	-- Cache makeASCIISet results for common cutsets and trim in O(n) with one ssub instead of
+	-- O(n^2) byte-by-byte ssub.
+	local asciiSetCache = {}
+	local function getASCIISet(chars)
+		local cached = asciiSetCache[chars]
+		if cached ~= nil then
+			if cached == false then
+				return nil, false
+			end
+			return cached, true
+		end
+		local n = #chars
+		local as = {}
+		for i = 1, n do
+			local c = sbyte(chars, i)
+			if c >= 128 then
+				asciiSetCache[chars] = false
+				return nil, false
+			end
+			as[c + 1] = true
+		end
+		asciiSetCache[chars] = as
+		return as, true
+	end
+
+	P.makeASCIISet = function(chars)
+		local as, ok = getASCIISet(chars)
+		if not ok then
+			return P.asciiSet.zero(), false
+		end
+		return as, true
+	end
+
+	local function trimLeftByte(s, c)
+		local n = #s
+		local i = 1
+		while i <= n and sbyte(s, i) == c do
+			i = i + 1
+		end
+		if i == 1 then
+			return s
+		end
+		if i > n then
+			return ''
+		end
+		return ssub(s, i)
+	end
+
+	local function trimRightByte(s, c)
+		local n = #s
+		local j = n
+		while j >= 1 and sbyte(s, j) == c do
+			j = j - 1
+		end
+		if j == n then
+			return s
+		end
+		if j == 0 then
+			return ''
+		end
+		return ssub(s, 1, j)
+	end
+
+	local function trimLeftASCII(s, as)
+		local n = #s
+		local i = 1
+		while i <= n and as[sbyte(s, i) + 1] do
+			i = i + 1
+		end
+		if i == 1 then
+			return s
+		end
+		if i > n then
+			return ''
+		end
+		return ssub(s, i)
+	end
+
+	local function trimRightASCII(s, as)
+		local n = #s
+		local j = n
+		while j >= 1 and as[sbyte(s, j) + 1] do
+			j = j - 1
+		end
+		if j == n then
+			return s
+		end
+		if j == 0 then
+			return ''
+		end
+		return ssub(s, 1, j)
+	end
+
+	P.trimLeftByte = trimLeftByte
+	P.trimRightByte = trimRightByte
+	P.trimLeftASCII = trimLeftASCII
+	P.trimRightASCII = trimRightASCII
+
+	local origTrim = P.Trim
+	local origTrimLeft = P.TrimLeft
+	local origTrimRight = P.TrimRight
+
+	P.Trim = function(s, cutset)
+		local n, m = #s, #cutset
+		if n == 0 or m == 0 then
+			return s
+		end
+		if m == 1 then
+			local c = sbyte(cutset, 1)
+			if c < 128 then
+				local i, j = 1, n
+				while i <= j and sbyte(s, i) == c do
+					i = i + 1
+				end
+				while j >= i and sbyte(s, j) == c do
+					j = j - 1
+				end
+				if i == 1 and j == n then
+					return s
+				end
+				return i > j and '' or ssub(s, i, j)
+			end
+		else
+			local as, ok = getASCIISet(cutset)
+			if ok then
+				local i, j = 1, n
+				while i <= j and as[sbyte(s, i) + 1] do
+					i = i + 1
+				end
+				while j >= i and as[sbyte(s, j) + 1] do
+					j = j - 1
+				end
+				if i == 1 and j == n then
+					return s
+				end
+				return i > j and '' or ssub(s, i, j)
+			end
+		end
+		return origTrim(s, cutset)
+	end
+
+	P.TrimLeft = function(s, cutset)
+		if #s == 0 or #cutset == 0 then
+			return s
+		end
+		if #cutset == 1 then
+			local c = sbyte(cutset, 1)
+			if c < 128 then
+				return trimLeftByte(s, c)
+			end
+		else
+			local as, ok = getASCIISet(cutset)
+			if ok then
+				return trimLeftASCII(s, as)
+			end
+		end
+		return origTrimLeft(s, cutset)
+	end
+
+	P.TrimRight = function(s, cutset)
+		if #s == 0 or #cutset == 0 then
+			return s
+		end
+		if #cutset == 1 then
+			local c = sbyte(cutset, 1)
+			if c < 128 then
+				return trimRightByte(s, c)
+			end
+		else
+			local as, ok = getASCIISet(cutset)
+			if ok then
+				return trimRightASCII(s, as)
+			end
+		end
+		return origTrimRight(s, cutset)
+	end
+
 	-- The generic Replacer looks up a key at every position of the input; Go passes s[i:], which
 	-- copies the rest of the string here (and LuaJIT hashes every string it makes), so these
 	-- versions walk the trie from an offset instead. The root trie node is flattened into r.
-	local sbyte, ssub = string.byte, string.sub
 	local function lookupAt(r, s, i, ignoreRoot)
 		local val, keylen, found = '', 0, false
 		local bestPriority = 0

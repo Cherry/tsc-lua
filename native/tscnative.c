@@ -107,15 +107,30 @@ static wchar_t *to_wide_path(const char *s) {
 	return out;
 }
 
+/* Stack-buffered fast path for common short paths (< 248 wide chars). */
+static wchar_t *to_wide_path_buf(const char *s, wchar_t *buf, int cap) {
+	int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, buf, cap);
+	if (n > 0 && n < 248) {
+		return buf;
+	}
+	return to_wide_path(s);
+}
+
 static void push_utf8(lua_State *L, const wchar_t *w) {
-	int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+	char sbuf[512];
+	int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, sbuf, (int)sizeof(sbuf), NULL, NULL);
+	if (n > 0) {
+		lua_pushlstring(L, sbuf, (size_t)(n - 1));
+		return;
+	}
+	n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
 	if (n <= 0) {
 		lua_pushliteral(L, "");
 		return;
 	}
 	char *s = (char *)malloc(n);
 	WideCharToMultiByte(CP_UTF8, 0, w, -1, s, n, NULL, NULL);
-	lua_pushstring(L, s);
+	lua_pushlstring(L, s, (size_t)(n - 1));
 	free(s);
 }
 
@@ -190,51 +205,165 @@ static int push_attr_stat(lua_State *L, DWORD attrs, FILETIME mtime, DWORD sizeH
 
 static int do_stat(lua_State *L, int follow) {
 	const char *path = luaL_checkstring(L, 1);
-	wchar_t *w = to_wide_path(path);
+	wchar_t wbuf[256];
+	wchar_t *w = to_wide_path_buf(path, wbuf, 256);
 	WIN32_FILE_ATTRIBUTE_DATA data;
 	if (!GetFileAttributesExW(w, GetFileExInfoStandard, &data)) {
-		free(w);
+		if (w != wbuf) free(w);
 		return push_win_error(L, path);
 	}
 	if (follow && (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
 		HANDLE h = CreateFileW(w, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
 		if (h == INVALID_HANDLE_VALUE) {
-			free(w);
+			if (w != wbuf) free(w);
 			return push_win_error(L, path);
 		}
 		BY_HANDLE_FILE_INFORMATION info;
 		BOOL ok = GetFileInformationByHandle(h, &info);
 		CloseHandle(h);
-		free(w);
+		if (w != wbuf) free(w);
 		if (!ok) {
 			return push_win_error(L, path);
 		}
 		push_attr_stat(L, info.dwFileAttributes & ~FILE_ATTRIBUTE_REPARSE_POINT, info.ftLastWriteTime, info.nFileSizeHigh, info.nFileSizeLow);
 		return 1;
 	}
-	free(w);
+	if (w != wbuf) free(w);
 	return push_attr_stat(L, data.dwFileAttributes, data.ftLastWriteTime, data.nFileSizeHigh, data.nFileSizeLow);
 }
 
-static int l_readdir(lua_State *L) {
+/* filekind(path): 0 = missing/error, 1 = file, 2 = directory (follows symlinks). No table or FormatMessage. */
+static int l_filekind(lua_State *L) {
 	const char *path = luaL_checkstring(L, 1);
-	size_t len = strlen(path);
-	char *pattern = (char *)malloc(len + 3);
-	memcpy(pattern, path, len);
-	if (len > 0 && path[len - 1] != '/' && path[len - 1] != '\\') {
-		pattern[len++] = '/';
+	wchar_t wbuf[256];
+	wchar_t *w = to_wide_path_buf(path, wbuf, 256);
+	DWORD attrs = GetFileAttributesW(w);
+	if (attrs == INVALID_FILE_ATTRIBUTES) {
+		if (w != wbuf) free(w);
+		lua_pushinteger(L, 0);
+		return 1;
 	}
-	pattern[len++] = '*';
-	pattern[len] = 0;
-	wchar_t *w = to_wide_path(pattern);
-	free(pattern);
+	if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) {
+		HANDLE h = CreateFileW(w, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+		if (w != wbuf) free(w);
+		if (h == INVALID_HANDLE_VALUE) {
+			lua_pushinteger(L, 0);
+			return 1;
+		}
+		BY_HANDLE_FILE_INFORMATION info;
+		BOOL ok = GetFileInformationByHandle(h, &info);
+		CloseHandle(h);
+		lua_pushinteger(L, ok ? ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 2 : 1) : 0);
+		return 1;
+	}
+	if (w != wbuf) free(w);
+	lua_pushinteger(L, (attrs & FILE_ATTRIBUTE_DIRECTORY) ? 2 : 1);
+	return 1;
+}
+
+/* readfile(path): reads whole regular file as a Lua string, or nil on any error/directory. */
+static int l_readfile(lua_State *L) {
+	const char *path = luaL_checkstring(L, 1);
+	wchar_t wbuf[256];
+	wchar_t *w = to_wide_path_buf(path, wbuf, 256);
+	HANDLE h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+	if (w != wbuf) free(w);
+	if (h == INVALID_HANDLE_VALUE) {
+		lua_pushnil(L);
+		return 1;
+	}
+	LARGE_INTEGER fsize;
+	if (!GetFileSizeEx(h, &fsize) || fsize.QuadPart < 0) {
+		CloseHandle(h);
+		lua_pushnil(L);
+		return 1;
+	}
+	size_t cap = (size_t)fsize.QuadPart;
+	if (cap == 0) {
+		CloseHandle(h);
+		lua_pushliteral(L, "");
+		return 1;
+	}
+	char sbuf[16384];
+	char *buf = cap <= sizeof(sbuf) ? sbuf : (char *)malloc(cap);
+	if (buf == NULL) {
+		CloseHandle(h);
+		lua_pushnil(L);
+		return 1;
+	}
+	size_t total = 0;
+	for (;;) {
+		if (total == cap) {
+			DWORD extra = 0;
+			char probe;
+			if (!ReadFile(h, &probe, 1, &extra, NULL) || extra == 0) {
+				break;
+			}
+			size_t ncap = cap * 2;
+			char *nbuf = (buf == sbuf) ? (char *)malloc(ncap) : (char *)realloc(buf, ncap);
+			if (nbuf == NULL) {
+				if (buf != sbuf) free(buf);
+				CloseHandle(h);
+				lua_pushnil(L);
+				return 1;
+			}
+			if (buf == sbuf) memcpy(nbuf, sbuf, total);
+			buf = nbuf;
+			cap = ncap;
+			buf[total++] = probe;
+		}
+		DWORD want = (cap - total) > 0x40000000u ? 0x40000000u : (DWORD)(cap - total);
+		DWORD got = 0;
+		if (!ReadFile(h, buf + total, want, &got, NULL)) {
+			if (buf != sbuf) free(buf);
+			CloseHandle(h);
+			lua_pushnil(L);
+			return 1;
+		}
+		if (got == 0) {
+			break;
+		}
+		total += (size_t)got;
+	}
+	CloseHandle(h);
+	lua_pushlstring(L, buf, total);
+	if (buf != sbuf) free(buf);
+	return 1;
+}
+
+static int l_readdir(lua_State *L) {
+	size_t len = 0;
+	const char *path = luaL_checklstring(L, 1, &len);
+	char pbuf[512];
+	char *pattern = (len + 3 <= sizeof(pbuf)) ? pbuf : (char *)malloc(len + 3);
+	memcpy(pattern, path, len);
+	size_t plen = len;
+	if (plen > 0 && path[plen - 1] != '/' && path[plen - 1] != '\\') {
+		pattern[plen++] = '/';
+	}
+	pattern[plen++] = '*';
+	pattern[plen] = 0;
+	wchar_t wbuf[256];
+	wchar_t *w = to_wide_path_buf(pattern, wbuf, 256);
+	if (pattern != pbuf) {
+		free(pattern);
+	}
 	WIN32_FIND_DATAW fd;
 	HANDLE h = FindFirstFileExW(w, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
-	free(w);
+	if (w != wbuf) {
+		free(w);
+	}
 	if (h == INVALID_HANDLE_VALUE) {
-		if (GetLastError() == ERROR_FILE_NOT_FOUND) {
+		DWORD err = GetLastError();
+		if (err == ERROR_FILE_NOT_FOUND) {
 			lua_newtable(L);
 			return 1;
+		}
+		if (err == ERROR_PATH_NOT_FOUND) {
+			lua_pushnil(L);
+			lua_pushliteral(L, "The system cannot find the path specified");
+			lua_pushliteral(L, "ENOENT");
+			return 3;
 		}
 		return push_win_error(L, path);
 	}
@@ -737,6 +866,72 @@ static int do_stat(lua_State *L, int follow) {
 	return push_stat(L, &st);
 }
 
+static int l_filekind(lua_State *L) {
+	const char *path = luaL_checkstring(L, 1);
+	struct stat st;
+	if (stat(path, &st) != 0) {
+		lua_pushinteger(L, 0);
+		return 1;
+	}
+	lua_pushinteger(L, S_ISDIR(st.st_mode) ? 2 : 1);
+	return 1;
+}
+
+static int l_readfile(lua_State *L) {
+	const char *path = luaL_checkstring(L, 1);
+	int fd = open(path, O_RDONLY);
+	if (fd < 0) {
+		lua_pushnil(L);
+		return 1;
+	}
+	struct stat st;
+	if (fstat(fd, &st) != 0 || S_ISDIR(st.st_mode)) {
+		close(fd);
+		lua_pushnil(L);
+		return 1;
+	}
+	size_t cap = st.st_size > 0 ? (size_t)st.st_size : 4096;
+	char sbuf[16384];
+	char *buf = cap <= sizeof(sbuf) ? sbuf : (char *)malloc(cap);
+	if (buf == NULL) {
+		close(fd);
+		lua_pushnil(L);
+		return 1;
+	}
+	size_t total = 0;
+	for (;;) {
+		if (total == cap) {
+			size_t ncap = cap * 2;
+			char *nbuf = (buf == sbuf) ? (char *)malloc(ncap) : (char *)realloc(buf, ncap);
+			if (nbuf == NULL) {
+				if (buf != sbuf) free(buf);
+				close(fd);
+				lua_pushnil(L);
+				return 1;
+			}
+			if (buf == sbuf) memcpy(nbuf, sbuf, total);
+			buf = nbuf;
+			cap = ncap;
+		}
+		ssize_t got = read(fd, buf + total, cap - total);
+		if (got < 0) {
+			if (errno == EINTR) continue;
+			if (buf != sbuf) free(buf);
+			close(fd);
+			lua_pushnil(L);
+			return 1;
+		}
+		if (got == 0) {
+			break;
+		}
+		total += (size_t)got;
+	}
+	close(fd);
+	lua_pushlstring(L, buf, total);
+	if (buf != sbuf) free(buf);
+	return 1;
+}
+
 static int l_readdir(lua_State *L) {
 	const char *path = luaL_checkstring(L, 1);
 	DIR *d = opendir(path);
@@ -1156,6 +1351,83 @@ static int l_setmemlimit(lua_State *L) {
 
 #include "share.h"
 
+/* Fast ECMAScript line start scanner (\n, \r, \r\n, U+2028 = E2 80 A8, U+2029 = E2 80 A9). */
+static int l_linestarts(lua_State *L) {
+	size_t len = 0;
+	const unsigned char *s = (const unsigned char *)luaL_checklstring(L, 1, &len);
+	int est = (int)(len >> 5) + 4;
+	if (est > 131072) {
+		est = 131072;
+	}
+	lua_createtable(L, est, 0);
+	int n = 1;
+	lua_pushinteger(L, 0);
+	lua_rawseti(L, -2, 1);
+	size_t i = 0;
+	while (i < len) {
+		unsigned char b = s[i];
+		if (b != '\n' && b != '\r' && b != 0xE2) {
+			i++;
+			continue;
+		}
+		if (b == '\n') {
+			i++;
+			lua_pushinteger(L, (lua_Integer)i);
+			lua_rawseti(L, -2, ++n);
+		} else if (b == '\r') {
+			i++;
+			if (i < len && s[i] == '\n') {
+				i++;
+			}
+			lua_pushinteger(L, (lua_Integer)i);
+			lua_rawseti(L, -2, ++n);
+		} else if (i + 2 < len && s[i + 1] == 0x80 && (s[i + 2] == 0xA8 || s[i + 2] == 0xA9)) {
+			i += 3;
+			lua_pushinteger(L, (lua_Integer)i);
+			lua_rawseti(L, -2, ++n);
+		} else {
+			i++;
+		}
+	}
+	lua_pushinteger(L, n);
+	return 2;
+}
+
+static int l_countlinestarts(lua_State *L) {
+	size_t len = 0;
+	const unsigned char *s = (const unsigned char *)luaL_checklstring(L, 1, &len);
+	lua_Integer count = 1, last = 0;
+	size_t i = 0;
+	while (i < len) {
+		unsigned char b = s[i];
+		if (b != '\n' && b != '\r' && b != 0xE2) {
+			i++;
+			continue;
+		}
+		if (b == '\n') {
+			i++;
+			count++;
+			last = (lua_Integer)i;
+		} else if (b == '\r') {
+			i++;
+			if (i < len && s[i] == '\n') {
+				i++;
+			}
+			count++;
+			last = (lua_Integer)i;
+		} else if (i + 2 < len && s[i + 1] == 0x80 && (s[i + 2] == 0xA8 || s[i + 2] == 0xA9)) {
+			i += 3;
+			count++;
+			last = (lua_Integer)i;
+		} else {
+			i++;
+		}
+	}
+	lua_pushinteger(L, count);
+	lua_pushinteger(L, last);
+	return 2;
+}
+
 static int l_stat(lua_State *L) {
 	return do_stat(L, 1);
 }
@@ -1167,6 +1439,10 @@ static int l_lstat(lua_State *L) {
 static const luaL_Reg funcs[] = {
 	{"stat", l_stat},
 	{"lstat", l_lstat},
+	{"filekind", l_filekind},
+	{"readfile", l_readfile},
+	{"linestarts", l_linestarts},
+	{"countlinestarts", l_countlinestarts},
 	{"readdir", l_readdir},
 	{"mkdir", l_mkdir},
 	{"rmdir", l_rmdir},

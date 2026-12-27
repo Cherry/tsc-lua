@@ -128,13 +128,21 @@ end
 
 function P.LastIndexRabinKarp(T, s, sep)
 	local str, pat = asString(T, s), asString(T, sep)
-	local n, m = #str, #pat
-	for i = n - m + 1, 1, -1 do
-		if str:sub(i, i + m - 1) == pat then
-			return i - 1
-		end
+	local m = #pat
+	if m == 0 then
+		return #str
 	end
-	return -1
+	local last = nil
+	local pos = 1
+	while true do
+		local i = sfind(str, pat, pos, true)
+		if not i then
+			break
+		end
+		last = i
+		pos = i + 1
+	end
+	return last and last - 1 or -1
 end
 
 function P.HashStr()

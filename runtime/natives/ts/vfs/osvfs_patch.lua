@@ -2,11 +2,17 @@
 -- natively, instead of going through io/fs byte slices.
 -- deps: os
 local rt = require('rt')
+local okNative, native = pcall(require, 'tscnative')
+if not okNative then
+	native = nil
+end
 
 return function(P)
 	local os_ = rt.import('go.os')
 	local internal = rt.import('ts.vfs.internal')
 	local nativepath = rt.import('ts.nativepath')
+	local readfile = native and native.readfile
+	local filekind = native and native.filekind
 
 	local function isNetwork(p)
 		return nativepath.IsNetworkPath(p)
@@ -16,7 +22,12 @@ return function(P)
 		if isNetwork(path) then
 			return '', false
 		end
-		local data = os_.__readFileString(path)
+		local data
+		if readfile then
+			data = readfile(path)
+		else
+			data = os_.__readFileString(path)
+		end
 		if data == nil then
 			return '', false
 		end
@@ -32,6 +43,9 @@ return function(P)
 		if isNetwork(path) then
 			return false
 		end
+		if filekind then
+			return filekind(path) == 1
+		end
 		local st = stat(path)
 		return st ~= nil and not st.isdir
 	end
@@ -39,6 +53,9 @@ return function(P)
 	P.osFS__DirectoryExists = function(_, path)
 		if isNetwork(path) then
 			return false
+		end
+		if filekind then
+			return filekind(path) == 2
 		end
 		local st = stat(path)
 		return st ~= nil and st.isdir
