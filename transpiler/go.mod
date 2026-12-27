@@ -1,6 +1,6 @@
 module github.com/Cherry/tsc-lua/transpiler
 
-go 1.27.2
+go 1.27.5
 
 require golang.org/x/tools v0.54.0
 

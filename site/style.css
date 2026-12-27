@@ -1,0 +1,364 @@
+:root {
+	color-scheme: light;
+	--ink: #11113a;
+	--navy: #1b1b8f;
+	--cyan: #a9e4f1;
+	--mark: #ffd0be;
+}
+
+* {
+	box-sizing: border-box;
+	min-width: 0;
+}
+
+body {
+	margin: 0;
+	background: #fff;
+	color: var(--ink);
+	font: 17px/1.55 'Rethink Sans', system-ui, sans-serif;
+}
+
+h1, h2, h3, p, dl, dd {
+	margin: 0;
+}
+
+h1, h2 {
+	font-weight: 800;
+	text-wrap: balance;
+}
+
+h1 {
+	font-size: clamp(38px, 5vw, 64px);
+	line-height: 1.02;
+	letter-spacing: -0.03em;
+}
+
+h2 {
+	font-size: clamp(32px, 3.8vw, 46px);
+	line-height: 1.05;
+	letter-spacing: -0.02em;
+}
+
+a {
+	color: var(--navy);
+}
+
+a:hover {
+	color: #00677d;
+}
+
+:focus-visible {
+	outline: 3px solid #ff6a3d;
+	outline-offset: 3px;
+}
+
+.wrap {
+	max-width: 1200px;
+	margin-inline: auto;
+	padding-inline: 24px;
+}
+
+.bar {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	gap: 4px 48px;
+}
+
+.links {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 28px;
+	line-height: 44px;
+}
+
+nav .links {
+	font-weight: 600;
+}
+
+.brand {
+	font-weight: 800;
+	font-size: 22px;
+	line-height: 44px;
+}
+
+header {
+	padding-block: 20px 44px;
+}
+
+.intro {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-end;
+	gap: 24px 64px;
+	margin-top: 36px;
+}
+
+.intro h1 {
+	flex: 3 1 500px;
+}
+
+.intro > div {
+	flex: 2 1 340px;
+}
+
+.install {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	margin-top: 16px;
+	border: 2px solid var(--ink);
+	padding: 4px 4px 4px 16px;
+}
+
+.install code {
+	font-size: 16px;
+	font-weight: 600;
+}
+
+.install button {
+	flex: none;
+	min-height: 44px;
+	min-width: 84px;
+	border: 0;
+	background: var(--ink);
+	color: #fff;
+	font: 600 16px 'Rethink Sans', system-ui, sans-serif;
+	cursor: pointer;
+}
+
+code {
+	font-family: 'Spline Sans Mono', ui-monospace, monospace;
+}
+
+.texts {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.texts section {
+	padding: 28px 24px 40px;
+}
+
+.texts section > div {
+	max-width: 580px;
+}
+
+.texts h2 {
+	font-size: clamp(96px, 15vw, 200px);
+	line-height: 0.9;
+	letter-spacing: -0.06em;
+}
+
+.texts p {
+	margin: 14px 0 20px;
+	font-weight: 600;
+}
+
+.go {
+	background: var(--cyan);
+}
+
+/* Lines the Go text up with the .wrap sections above and below. */
+.go > div {
+	margin-left: max(0px, calc(50vw - 600px));
+}
+
+.lua {
+	background: var(--navy);
+	color: #fff;
+}
+
+pre {
+	margin: 0 -8px;
+	overflow-x: auto;
+	font-size: 14px;
+	line-height: 30px;
+}
+
+pre code {
+	display: grid;
+	width: max-content;
+	min-width: 100%;
+}
+
+pre span {
+	padding-inline: 8px;
+}
+
+.translation:has(#note-fields:checked) .fields,
+.translation:has(#note-returns:checked) .returns,
+.translation:has(#note-types:checked) .types {
+	background: var(--mark);
+	color: var(--ink);
+	font-weight: 600;
+}
+
+.notes {
+	margin: 0;
+	border: 0;
+	padding: 36px max(24px, calc(50vw - 576px)) 44px;
+	background: var(--ink);
+	color: #fff;
+}
+
+.notes legend {
+	float: left;
+	width: 100%;
+	margin-bottom: 20px;
+	padding: 0;
+	font-weight: 800;
+	font-size: 28px;
+	line-height: 1.2;
+}
+
+.notes > div {
+	clear: both;
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 12px;
+}
+
+.notes label {
+	position: relative;
+	border: 2px solid #6f6fb8;
+	padding: 18px 20px;
+	font-size: 16px;
+	line-height: 1.5;
+	cursor: pointer;
+}
+
+.notes label:hover {
+	border-color: var(--mark);
+}
+
+.notes label:has(:checked) {
+	border-color: var(--mark);
+	background: var(--mark);
+	color: var(--ink);
+}
+
+.notes label:has(:focus-visible) {
+	outline: 3px solid #ff6a3d;
+	outline-offset: 3px;
+}
+
+.notes input {
+	position: absolute;
+	opacity: 0;
+}
+
+.notes strong {
+	display: block;
+	margin-bottom: 6px;
+	font-size: 19px;
+}
+
+.split {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 32px 72px;
+	padding-block: 76px;
+}
+
+.split > :first-child {
+	flex: 1 1 320px;
+}
+
+.split > :last-child {
+	flex: 2 1 480px;
+}
+
+.split > :first-child p {
+	max-width: 440px;
+	margin-top: 18px;
+}
+
+.more {
+	display: inline-block;
+	padding-block: 8px;
+	font-weight: 600;
+}
+
+.charts h3 {
+	margin: 20px 0 6px;
+	font-size: 18px;
+	line-height: 1.3;
+}
+
+.charts dl > div {
+	display: grid;
+	grid-template-columns: 64px minmax(0, 1fr);
+	gap: 10px;
+	font-size: 15px;
+	line-height: 27px;
+}
+
+.charts dd {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+/* 14.1 s is the slowest run; 72px leaves room for its label. */
+.charts dd::before {
+	content: '';
+	width: calc((100% - 72px) * var(--s) / 14.1);
+	height: 18px;
+	background: #29a9c4;
+}
+
+.charts .us dd::before {
+	background: var(--navy);
+}
+
+.charts .old dd::before {
+	background: #a3a3b8;
+}
+
+#proof {
+	background: var(--cyan);
+}
+
+.scores {
+	font-size: 18px;
+	font-variant-numeric: tabular-nums;
+}
+
+.scores > div {
+	display: flex;
+	justify-content: space-between;
+	gap: 16px;
+	border-top: 2px solid var(--ink);
+	padding-block: 12px;
+}
+
+.scores > div:last-child {
+	border-bottom: 2px solid var(--ink);
+}
+
+.scores dd {
+	font-weight: 800;
+	text-align: right;
+}
+
+footer {
+	padding-block: 36px;
+	font-size: 16px;
+}
+
+footer p {
+	flex: 1 1 420px;
+	max-width: 640px;
+}
+
+@media (max-width: 760px) {
+	.texts,
+	.notes > div {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}

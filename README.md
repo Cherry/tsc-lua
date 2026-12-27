@@ -196,6 +196,10 @@ The executable reads the profile, panic tracing, GC, JIT and `TSCLUA_CHECK` vari
 
 To move to a newer TypeScript, update `upstream.lock`, re-run `fetch-upstream.sh` and `transpile.sh`, and run the conformance tests.
 
+### Website
+
+[tsc-lua.jross.dev](https://tsc-lua.jross.dev) is the static page in `site/`, deployed by Cloudflare Workers Builds from `wrangler.jsonc`. `npx wrangler dev` serves it locally. Its benchmark and conformance figures are copied from this README, so update both together.
+
 ### Windows
 
 The development interpreter is linked without MinGW's argument globbing, and the executable reads its arguments from the UTF-16 command line, so paths with `?`, `*` and non-ASCII characters work. Use Git Bash for the shell scripts.

@@ -10,6 +10,7 @@ build/
 upstream/
 
 # Logs and caches
+.wrangler/
 *.log
 .eslintcache
 coverage/
