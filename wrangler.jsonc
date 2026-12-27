@@ -1,0 +1,14 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "tsc-lua",
+	"compatibility_date": "2026-12-22",
+	"assets": {
+		"directory": "./site"
+	},
+	"routes": [
+		{
+			"pattern": "tsc-lua.jross.dev",
+			"custom_domain": true
+		}
+	]
+}

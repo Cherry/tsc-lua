@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tsc-lua: the TypeScript 7 compiler in Lua</title>
+<meta name="description" content="The TypeScript 7 compiler, translated from Go into Lua and run on LuaJIT. Same diagnostics and same output as tsc 7.">
+<meta name="theme-color" content="#1b1b8f">
+<meta property="og:title" content="tsc-lua: the TypeScript 7 compiler in Lua">
+<meta property="og:description" content="The TypeScript 7 compiler, translated from Go into Lua and run on LuaJIT. Same diagnostics and same output as tsc 7.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://tsc-lua.jross.dev/">
+<link rel="canonical" href="https://tsc-lua.jross.dev/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rethink+Sans:wght@400;600;800&family=Spline+Sans+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="wrap">
+	<nav class="bar" aria-label="Main">
+		<span class="brand">tsc-lua</span>
+		<div class="links">
+			<a href="#time">Benchmarks</a>
+			<a href="#proof">Conformance</a>
+			<a href="https://www.npmjs.com/package/tsc-lua">npm</a>
+			<a href="https://github.com/Cherry/tsc-lua">GitHub</a>
+		</div>
+	</nav>
+	<div class="intro">
+		<h1>The TypeScript 7 compiler, translated from Go into Lua</h1>
+		<div>
+			<p>Same diagnostics and same output as tsc 7, run on LuaJIT.</p>
+			<div class="install">
+				<code>npm install -g tsc-lua</code>
+				<button type="button" id="copy" aria-live="polite">Copy</button>
+			</div>
+		</div>
+	</div>
+</header>
+
+<main>
+	<div class="translation">
+		<div class="texts">
+			<section class="go">
+				<div>
+					<h2>Go</h2>
+					<p>What Microsoft wrote, in utilities.go</p>
+					<pre tabindex="0" aria-label="FindAncestor in Go"><code><span class="types">func FindAncestor(node *Node, callback func(*Node) bool) *Node {</span>
+<span>    for node != nil {</span>
+<span>        if callback(node) {</span>
+<span class="returns">            return node</span>
+<span>        }</span>
+<span class="fields">        node = node.Parent</span>
+<span>    }</span>
+<span class="returns">    return nil</span>
+<span>}</span></code></pre>
+				</div>
+			</section>
+			<section class="lua">
+				<div>
+					<h2>Lua</h2>
+					<p>What tsc-lua runs, in ast.lua</p>
+					<pre tabindex="0" aria-label="FindAncestor in Lua"><code><span class="types">function P.FindAncestor(node, callback)</span>
+<span>    do</span>
+<span>        while node ~= nil do</span>
+<span>            if callback(node) then</span>
+<span class="returns">                do return node end</span>
+<span>            end</span>
+<span class="fields">            node = node[6]</span>
+<span>        end</span>
+<span>    end</span>
+<span class="returns">    do return nil end</span>
+<span>end</span></code></pre>
+				</div>
+			</section>
+		</div>
+		<fieldset class="notes">
+			<legend>Translator's notes</legend>
+			<div>
+				<label>
+					<input type="radio" name="note" id="note-fields" checked>
+					<strong>node.Parent is node[6]</strong>
+					Struct fields live in numbered array slots instead of named keys. A syntax tree identifier takes about 120 bytes instead of 300.
+				</label>
+				<label>
+					<input type="radio" name="note" id="note-returns">
+					<strong>return gets a do and an end</strong>
+					Lua only allows return as the last statement of a block, so each one is given a block of its own.
+				</label>
+				<label>
+					<input type="radio" name="note" id="note-types">
+					<strong>The types are gone</strong>
+					Go's type checker has already used them. The transpiler reads them to choose the right Lua, then leaves them out.
+				</label>
+			</div>
+		</fieldset>
+	</div>
+
+	<section id="time" class="wrap split">
+		<div>
+			<h2>Something is lost in translation: speed</h2>
+			<p>tsc-lua takes about 7.5 times as long as tsc 7. That is still 1.2 times faster than tsc 6, which is JavaScript.</p>
+			<p><a class="more" href="https://github.com/Cherry/tsc-lua#benchmarks">Seven compilers compared, with method</a></p>
+		</div>
+		<div class="charts">
+			<p>Seconds for a full type check. Shorter is faster.</p>
+			<h3>tRPC</h3>
+			<dl>
+				<div><dt>tsc 7</dt><dd style="--s: 0.38">0.38 s</dd></div>
+				<div class="us"><dt>tsc-lua</dt><dd style="--s: 3.1">3.1 s</dd></div>
+				<div class="old"><dt>tsc 6</dt><dd style="--s: 3.17">3.17 s</dd></div>
+			</dl>
+			<h3>TypeORM</h3>
+			<dl>
+				<div><dt>tsc 7</dt><dd style="--s: 1.21">1.21 s</dd></div>
+				<div class="us"><dt>tsc-lua</dt><dd style="--s: 9.4">9.4 s</dd></div>
+				<div class="old"><dt>tsc 6</dt><dd style="--s: 11.21">11.21 s</dd></div>
+			</dl>
+			<h3>Excalidraw</h3>
+			<dl>
+				<div><dt>tsc 7</dt><dd style="--s: 1.63">1.63 s</dd></div>
+				<div class="us"><dt>tsc-lua</dt><dd style="--s: 11.3">11.3 s</dd></div>
+				<div class="old"><dt>tsc 6</dt><dd style="--s: 14.1">14.10 s</dd></div>
+			</dl>
+			<h3>Playwright</h3>
+			<dl>
+				<div><dt>tsc 7</dt><dd style="--s: 1.33">1.33 s</dd></div>
+				<div class="us"><dt>tsc-lua</dt><dd style="--s: 9.7">9.7 s</dd></div>
+				<div class="old"><dt>tsc 6</dt><dd style="--s: 12.22">12.22 s</dd></div>
+			</dl>
+		</div>
+	</section>
+
+	<section id="proof">
+		<div class="wrap split">
+			<div>
+				<h2>The results come through intact</h2>
+				<p>TypeScript's own compiler and conformance tests run against tsc-lua, and each result is compared with the reference byte for byte. All 125,781 baselines match.</p>
+			</div>
+			<dl class="scores">
+				<div><dt>Errors</dt><dd>14,133 / 14,133</dd></div>
+				<div><dt>JavaScript and declarations</dt><dd>14,058 / 14,058</dd></div>
+				<div><dt>Source maps</dt><dd>14,133 / 14,133</dd></div>
+				<div><dt>Types and symbols</dt><dd>13,381 / 13,381 each</dd></div>
+			</dl>
+		</div>
+	</section>
+</main>
+
+<footer class="wrap bar">
+	<p>A for-fun project, written mostly by AI coding agents with a human directing and checking the work. Read the code before trusting it in production.</p>
+	<div class="links">
+		<a href="https://github.com/Cherry/tsc-lua">GitHub</a>
+		<a href="https://www.npmjs.com/package/tsc-lua">npm</a>
+		<a href="https://github.com/Cherry/tsc-lua/blob/main/LICENSE">MIT license</a>
+	</div>
+</footer>
+
+<script>
+	const button = document.querySelector('#copy');
+	button.addEventListener('click', async () => {
+		try {
+			await navigator.clipboard.writeText('npm install -g tsc-lua');
+			button.textContent = 'Copied';
+		} catch {
+			button.textContent = 'Failed';
+		}
+		setTimeout(() => {
+			button.textContent = 'Copy';
+		}, 2000);
+	});
+</script>
+</body>
+</html>
