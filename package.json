@@ -54,7 +54,9 @@
 	"devDependencies": {
 		"@johnnymorganz/stylua-bin": "2.7.0",
 		"@nodecraft/eslint-config": "56.0.0",
+		"@semantic-release/commit-analyzer": "14.0.0",
 		"@semantic-release/exec": "8.0.1",
+		"@semantic-release/release-notes-generator": "15.0.1",
 		"@stylistic/eslint-plugin": "6.1.1",
 		"@types/luaparse": "0.2.13",
 		"@types/node": "26.6.12",
