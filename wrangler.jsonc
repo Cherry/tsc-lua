@@ -10,5 +10,7 @@
 			"pattern": "tsc-lua.jross.dev",
 			"custom_domain": true
 		}
-	]
+	],
+	"preview_urls": true,
+	"previews": {}
 }
