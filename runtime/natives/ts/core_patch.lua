@@ -251,44 +251,45 @@ return function(P)
 		return -1
 	end
 
+	-- Callers compare the result with core.Same and with nil, so like Go this returns s itself when
+	-- every element is kept, and an empty slice rather than nil when none are.
 	P.Filter = function(T, s, f)
-		if s == nil or s[3] == 0 then
+		if s == nil then
 			return nil
 		end
 		local a, o, n = s[1], s[2], s[3]
+		local aggr, clone = T.aggr, T.clone
 		local res, rn = nil, 0
-		if not T.aggr then
-			for i = 0, n - 1 do
-				local v = a[o + i]
-				if f(v) then
-					if res == nil then
-						res = {}
-					end
+		for i = 0, n - 1 do
+			local v = a[o + i]
+			if aggr then
+				v = clone(v)
+			end
+			if f(v) then
+				if res ~= nil then
 					rn = rn + 1
 					res[rn] = v
 				end
-			end
-		else
-			local clone = T.clone
-			for i = 0, n - 1 do
-				local v = clone(a[o + i])
-				if f(v) then
-					if res == nil then
-						res = {}
+			elseif res == nil then
+				res, rn = {}, i
+				for j = 0, i - 1 do
+					local kept = a[o + j]
+					if aggr then
+						kept = clone(kept)
 					end
-					rn = rn + 1
-					res[rn] = v
+					res[j + 1] = kept
 				end
 			end
 		end
 		if res == nil then
-			return nil
+			return s
 		end
 		return { res, 1, rn, rn }
 	end
 
+	-- An empty slice must not become nil: `"typeRoots": []` means something else than leaving it out.
 	P.Map = function(T, U, s, f)
-		if s == nil or s[3] == 0 then
+		if s == nil then
 			return nil
 		end
 		local a, o, n = s[1], s[2], s[3]

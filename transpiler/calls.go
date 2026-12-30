@@ -235,9 +235,12 @@ func (fc *funcCtx) coreSliceHelper(call *ast.CallExpr) (string, bool) {
 	case "FindIndex":
 		body = fmt.Sprintf("function(%s) if s == nil then return -1 end local a, o = s[1], s[2] for i = 0, s[3] - 1 do if "+callExpr+" then return i end end return -1 end", params, "a[o + i]")
 	case "Map":
-		body = fmt.Sprintf("function(%s) if s == nil or s[3] == 0 then return nil end local a, o, n = s[1], s[2], s[3] local res = mkslice0(n, n) local ra = res[1] for i = 0, n - 1 do ra[i + 1] = "+callExpr+" end return res end", params, "a[o + i]")
+		// An empty slice must not become nil: "typeRoots": [] means something else than leaving it out.
+		body = fmt.Sprintf("function(%s) if s == nil then return nil end local a, o, n = s[1], s[2], s[3] local res = mkslice0(n, n) local ra = res[1] for i = 0, n - 1 do ra[i + 1] = "+callExpr+" end return res end", params, "a[o + i]")
 	case "Filter":
-		body = fmt.Sprintf("function(%s) if s == nil or s[3] == 0 then return nil end local a, o, n = s[1], s[2], s[3] local res, rn = nil, 0 for i = 0, n - 1 do local v = a[o + i] if "+callExpr+" then if res == nil then res = {} end rn = rn + 1 res[rn] = v end end if res == nil then return nil end return { res, 1, rn, rn } end", params, "v")
+		// Callers compare the result with core.Same and with nil, so like Go this returns s itself when
+		// every element is kept, and an empty slice rather than nil when none are.
+		body = fmt.Sprintf("function(%s) if s == nil then return nil end local a, o, n = s[1], s[2], s[3] local res, rn = nil, 0 for i = 0, n - 1 do local v = a[o + i] if "+callExpr+" then if res ~= nil then rn = rn + 1 res[rn] = v end elseif res == nil then res, rn = {}, i for j = 1, i do res[j] = a[o + j - 1] end end end if res == nil then return s end return { res, 1, rn, rn } end", params, "v")
 	}
 
 	var idx int

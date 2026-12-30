@@ -88,10 +88,11 @@ jobs:
         run: bash scripts/test-transpiler.sh
         env:
           LUA: ${{ github.workspace }}/build/tools/luajit
-      # A slice of the TypeScript baseline suite keeps CI time reasonable.
+      # A slice of the TypeScript baseline suite keeps CI time reasonable. The named test is the one
+      # that notices an empty slice turning into nil.
       - name: Conformance (subset)
         # The default job count follows the runner's memory (heavy tests need about 3 GB each).
-        run: node scripts/conformance.ts --run 'X/^[ab]' --lua build/tools/luajit
+        run: node scripts/conformance.ts --run 'X/^([ab]|moduleResolutionWithSymlinks_referenceTypes)' --lua build/tools/luajit
 
   build:
     needs: transpile
