@@ -200,6 +200,10 @@ by the `compiler` and `execute` patches):
   memory that was free. Freed objects leave holes all over the heap, and every copy would
   fill them with its own objects, which unshares those pages (it cost 1 to 2 GB on the
   benchmark apps). Just before copying, everything that exists is made old, garbage included.
+- When the program emits declarations, the original works out the declaration diagnostics of its
+  own run before it waits for the copies, which are usually still busy.
+- In a container with a memory limit, files the system has cached do not count as used memory,
+  because it gives them up on demand.
 - Before anything depends on it, a throwaway copy is made while the heap is small. If it does
   not allocate, write a file and exit within ten seconds, the compilation checks in one
   process. Copies are not tried under ARM64 emulation on Windows.

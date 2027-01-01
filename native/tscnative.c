@@ -1120,6 +1120,25 @@ static int l_cpucount(lua_State *L) {
 	return 1;
 }
 
+#ifndef __APPLE__
+/* The bytes of page cache in a control group's memory.stat (shared memory is not among them). */
+static unsigned long long file_cache(const char *path) {
+	FILE *f = fopen(path, "r");
+	if (f == NULL) {
+		return 0;
+	}
+	char line[256];
+	unsigned long long cache = 0, bytes;
+	while (fgets(line, sizeof(line), f) != NULL) {
+		if (sscanf(line, "inactive_file %llu", &bytes) == 1 || sscanf(line, "active_file %llu", &bytes) == 1) {
+			cache += bytes;
+		}
+	}
+	fclose(f);
+	return cache;
+}
+#endif
+
 /* memory() returns the physical memory that is available and the total, in bytes, or nil. */
 static int l_memory(lua_State *L) {
 #ifdef __APPLE__
@@ -1160,9 +1179,10 @@ static int l_memory(lua_State *L) {
 	available *= 1024;
 	total *= 1024;
 	/* A container may allow less than the machine has: control groups v2, then v1. */
-	static const char *const limits[2][2] = {
-		{"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"},
-		{"/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes"},
+	static const char *const limits[2][3] = {
+		{"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory.stat"},
+		{"/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes",
+			"/sys/fs/cgroup/memory/memory.stat"},
 	};
 	for (int i = 0; i < 2; i++) {
 		unsigned long long limit = 0, used = 0;
@@ -1177,6 +1197,10 @@ static int l_memory(lua_State *L) {
 			fclose(uf);
 		}
 		if (limited) {
+			/* Usage counts the page cache, which is given up on demand: without this, a container
+			 * that has read many files looks full and no copies are made. */
+			unsigned long long cache = file_cache(limits[i][2]);
+			used -= cache < used ? cache : used;
 			unsigned long long left = limit > used ? limit - used : 0;
 			available = left < available ? left : available;
 			total = limit;

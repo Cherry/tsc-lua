@@ -360,6 +360,22 @@ function W.install(P)
 		return math.max(copies, 0)
 	end
 
+	-- Works out the declaration diagnostics of a run this process checked while the copies are still
+	-- busy. The program keeps them for when they are asked for, unless something was reported.
+	local function declareRun(s, p, run, found)
+		if not s.declarations then
+			return
+		end
+		for i = run[1], run[2] do
+			if found[i] and found[i][3] > 0 then
+				return
+			end
+		end
+		for i = run[1], run[2] do
+			declarationDiagnostics(p, s.ctx, s.files[1][s.files[2] + i])
+		end
+	end
+
 	-- Checks every file, sharing the work with copies of this process.
 	local function forkCheck(s, p)
 		local files = s.files
@@ -407,6 +423,7 @@ function W.install(P)
 				native.monotime() - started,
 				#s.copies
 			)
+			declareRun(s, p, runs[1], found)
 			for j = 1, #s.copies do
 				local result = readResult(s, j)
 				if result ~= nil then
