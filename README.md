@@ -185,7 +185,7 @@ Environment variables for investigating a run with `runtime/run.lua`:
 | `TSCLUA_MEMLIMIT_MB=12288` | Allocations past the limit fail, which panics in the running goroutine (the conformance runner sets 12 GB, so a runaway test fails instead of exhausting memory). It counts garbage not yet collected too |
 | `TSCLUA_GC_PAUSE=200` | LuaJIT's GC pause (200, LuaJIT's default, starts a cycle when the heap has doubled); higher is faster and uses more memory |
 | `TSCLUA_GC_STEPMUL=400` | LuaJIT's GC step multiplier; 400 is the default here, against LuaJIT's 200, for a lower peak at the same speed |
-| `TSCLUA_GC_YOUNG=64` | Megabytes allocated between collections of young objects, which a one-shot compilation uses instead of LuaJIT's collector (64 by default). Set for any other program, it turns that mode on from the start |
+| `TSCLUA_GC_YOUNG=64` | Megabytes allocated between collections of young objects, which a one-shot compilation uses instead of LuaJIT's collector (64 by default, and up to 512 while checking when memory is free). Set for any other program, it turns that mode on from the start |
 | `TSCLUA_JIT=off` | Runs the interpreter only |
 | `TSCLUA_JIT_OPT='hotloop=56 maxtrace=1000'` | Replaces tsc-lua's `jit.opt.start` parameters (it raises LuaJIT's trace limits and hot counts for a program this size) |
 | `TSCLUA_CLOSE=1` | Closes the Lua state on exit, which LuaJIT's `-jp` profiler needs to write its report |
