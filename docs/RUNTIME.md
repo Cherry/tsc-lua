@@ -200,9 +200,6 @@ by the `compiler` and `execute` patches):
   memory that was free. Freed objects leave holes all over the heap, and every copy would
   fill them with its own objects, which unshares those pages (it cost 1 to 2 GB on the
   benchmark apps). Just before copying, everything that exists is made old, garbage included.
-- While checking, each process collects after allocating 64 to 512 MB, a quarter of its share of
-  the free memory. Collecting less often made the benchmark apps 1% to 10% faster, and peaks
-  over 1 GB higher on a machine with 16 GB. `TSCLUA_GC_YOUNG` sets a fixed size instead.
 - When the program emits declarations, the original works out the declaration diagnostics of its
   own run before it waits for the copies, which are usually still busy.
 - In a container with a memory limit, files the system has cached do not count as used memory,

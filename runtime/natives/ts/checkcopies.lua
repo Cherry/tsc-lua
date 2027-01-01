@@ -23,8 +23,7 @@ local session
 
 local megabyte = 2 ^ 20
 -- Megabytes a process allocates between collections of its young objects (TSCLUA_GC_YOUNG).
-local chosen = tonumber(os.getenv('TSCLUA_GC_YOUNG') or '')
-local nursery = chosen or 64
+local nursery = tonumber(os.getenv('TSCLUA_GC_YOUNG') or '') or 64
 local trace = os.getenv('TSCLUA_CHECK_DEBUG') and function(...)
 	io.stderr:write('tsc-lua check: ', sformat(...), '\n')
 end or function() end
@@ -361,20 +360,6 @@ function W.install(P)
 		return math.max(copies, 0)
 	end
 
-	-- Megabytes each of count processes allocates between collections while checking. Collecting
-	-- less often is faster, so they get a part of the memory that would otherwise stay free.
-	local function checkingNursery(s, count)
-		local available, _, commit = native.memory()
-		if chosen ~= nil or available == nil then
-			return nursery
-		end
-		local spare = available - s.floor
-		if commit ~= nil then
-			spare = math.min(spare, commit - s.floor - collectgarbage('count') * 1024 * 1.2 * (count - 1))
-		end
-		return math.max(nursery, math.min(512, math.floor(spare / (4 * count) / megabyte)))
-	end
-
 	-- Works out the declaration diagnostics of a run this process checked while the copies are still
 	-- busy. The program keeps them for when they are asked for, unless something was reported.
 	local function declareRun(s, p, run, found)
@@ -404,9 +389,6 @@ function W.install(P)
 		-- collects what it makes from here on.
 		collectgarbage('young', nursery * 1024)
 		local runs = runsOf(s, p, copyCount(s) + 1)
-		local megabytes = checkingNursery(s, #runs)
-		collectgarbage('young', megabytes * 1024)
-		trace('each process collects every %d MB', megabytes)
 		s.declarations = core.CompilerOptions__GetEmitDeclarations(P.Program__Options(p))
 		-- The counters a copy reports include what its checker counted before the copy was made.
 		s.base = { s = c[COUNTS.s], t = c[COUNTS.t], i = c[COUNTS.i] }
