@@ -1,6 +1,5 @@
 -- Parsing and type checking can be shared with copies of the process (see ts/checkcopies.lua),
--- which has to be decided before the program and its checkers are made. An incremental
--- compilation only shares the parsing.
+-- which has to be decided before the program and its checkers are made.
 -- overrides: performCompilation performIncrementalCompilation
 return function(P)
 	local copies = require('ts.checkcopies')
@@ -24,7 +23,7 @@ return function(P)
 		testing
 	)
 		copies.begin(config, testing, true)
-		return performIncrementalCompilation(
+		local result = performIncrementalCompilation(
 			ctx,
 			sys,
 			config,
@@ -34,5 +33,7 @@ return function(P)
 			compileTimes,
 			testing
 		)
+		copies.finish()
+		return result
 	end
 end
