@@ -165,8 +165,8 @@ original resolves imports and decides which files the program needs:
 - Ids the binder hands out must differ between processes, so each copy counts from its own base.
 - Once the copies have ended, their regions are mapped again as copy on write, since the checker
   writes to syntax trees and the copies made for checking must not see each other's writes.
-- This also serves compilations that emit or are incremental, which check in one process. It
-  can happen once in a process, so `-b` and `--watch` do not use it.
+- This also serves compilations that emit, which check in one process. It can happen once in a
+  process, so `-b` and `--watch` do not use it.
 
 ## Checking in copies of the process
 
@@ -209,12 +209,34 @@ by the `compiler` and `execute` patches):
   process. Copies are not tried under ARM64 emulation on Windows.
 - Whatever no copy reported is checked by the original afterwards, so a copy that crashed, was
   killed, stopped early or wrote something unreadable only costs time.
-- Checking is not shared when the compilation emits, is incremental, watches, builds (`-b`),
-  traces, is single threaded or names `--checkers`, when a profiler is running, or when
-  `TSCLUA_CHECK_PROCESSES=1` (which also turns off parsing in copies). `TSCLUA_CHECK_DEBUG=1` reports what each process did.
+- Checking is not shared when the compilation emits, watches, builds (`-b`), traces, is single
+  threaded or names `--checkers`, when a profiler is running, or when `TSCLUA_CHECK_PROCESSES=1`
+  (which also turns off parsing in copies). `TSCLUA_CHECK_DEBUG=1` reports what each process did.
 - A copy never outlives the original: on Windows the copies are in a job object that ends with
   it, elsewhere a thread in each copy watches for its exit. On Windows a copy is not known to
   the Windows subsystem, so it must not use the console or start threads.
+
+### Incremental compilations
+
+What a checker reports can depend on what it checked before, and `.tsbuildinfo` keeps it. So an
+incremental compilation (`--incremental` or `composite`, with `--noEmit`) does not use one
+checker for everything, but the four of `tsc`, which share nothing that affects a result:
+
+- The process is copied once the files to check are known: those the last `.tsbuildinfo` does not
+  answer for. All four checkers exist by then and may have described declarations, to find out
+  what an edit affects. Each process runs whole checkers, each over the files the checker pool
+  gives it, in order. With little to check, no copies are made.
+- A copy then goes on as the original does, as if nothing was found in the other checkers' files,
+  until all diagnostics are gathered. So it works out declaration diagnostics if the original
+  could need them, in the same order.
+- What a copy did not finish of a checker is thrown away, and the original runs that checker from
+  the start. Checking only the rest would make the result depend on when the copy stopped.
+- Afterwards the original still asks checkers for declaration diagnostics, global diagnostics and
+  counters. Copies report those too, as they were after checking and after the declarations.
+  `checkerPool.createCheckers`, which everything that uses a checker calls first, guards the rest:
+  it makes the original do what the copies' checkers did before any of them is used.
+- A copy also reports which `package.json` files were looked up for its checkers, because
+  `.tsbuildinfo` lists them.
 
 ### Collecting only young objects
 

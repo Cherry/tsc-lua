@@ -269,7 +269,8 @@ rt.methods(P.Cond, {}, { _mWait = P.Cond__Wait, _mSignal = P.Cond__Signal, _mBro
 
 -- Map -----------------------------------------------------------------------
 P.Map = rt.named('sync', 'sync.Map', 'struct')
-rt.defineStruct(P.Map, {})
+-- Declared so that assigning sync.Map{} empties the map.
+rt.defineStruct(P.Map, { { 'data', rt.any, 'data', 0 }, { 'keys', rt.any, 'keys', 0 } })
 
 local function smap(m)
 	local d = rawget(m, 'data')
