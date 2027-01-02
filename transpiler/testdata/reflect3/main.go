@@ -20,6 +20,8 @@ type CompilerOptions struct {
 	Escaped         string            `json:"esc\"aped" other:"x y"`
 }
 
+type syncSet struct{ m sync.Map }
+
 var compilerOptionFields = sync.OnceValue(func() map[string]int {
 	t := reflect.TypeFor[CompilerOptions]()
 	fields := make(map[string]int, t.NumField())
@@ -148,6 +150,11 @@ func main() {
 	mu.Store(reflect.TypeFor[A](), 1)
 	got, ok := mu.Load(reflect.TypeOf(A{}))
 	fmt.Println(got, ok)
+	var owner struct{ seen syncSet }
+	owner.seen.m.Store("a", 1)
+	owner.seen = syncSet{}
+	_, ok = owner.seen.m.Load("a")
+	fmt.Println(ok)
 	cache := map[reflect.Type]string{reflect.TypeFor[[]byte](): "bytes", reflect.TypeFor[string](): "string"}
 	fmt.Println(cache[reflect.TypeOf([]byte(nil))], cache[reflect.TypeOf("")], len(cache))
 	fmt.Println(reflect.TypeFor[A]().String(), reflect.TypeFor[*A](), reflect.TypeFor[map[string][]*A]())
