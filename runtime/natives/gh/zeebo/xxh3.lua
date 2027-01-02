@@ -394,9 +394,11 @@ local function hash128(s)
 	elseif l <= 128 then
 		lo = ul * PRIME64_1
 		hi = U64(0)
-		local function round(fromEnd, fromStart, kHi, kLo)
-			local inA, inB = r64(s, l - fromEnd), r64(s, l - fromEnd + 8)
-			local iA, iB = r64(s, fromStart), r64(s, fromStart + 8)
+		-- Takes the string as an argument: as an upvalue, LuaJIT's JIT now and then drops its base
+		-- address from the load, as it does for KEY above, and the process crashes.
+		local function round(str, fromEnd, fromStart, kHi, kLo)
+			local inA, inB = r64(str, l - fromEnd), r64(str, l - fromEnd + 8)
+			local iA, iB = r64(str, fromStart), r64(str, fromStart + 8)
 			hi = hi + mulFold64(bxor(inA, key64(kHi)), bxor(inB, key64(kHi + 8)))
 			hi = bxor(hi, iA + iB)
 			lo = lo + mulFold64(bxor(iA, key64(kLo)), bxor(iB, key64(kLo + 8)))
@@ -405,13 +407,13 @@ local function hash128(s)
 		if l > 32 then
 			if l > 64 then
 				if l > 96 then
-					round(64, 48, 112, 96)
+					round(s, 64, 48, 112, 96)
 				end
-				round(48, 32, 80, 64)
+				round(s, 48, 32, 80, 64)
 			end
-			round(32, 16, 48, 32)
+			round(s, 32, 16, 48, 32)
 		end
-		round(16, 0, 16, 0)
+		round(s, 16, 0, 16, 0)
 		hi, lo = (lo * PRIME64_1) + (hi * PRIME64_4) + (ul * PRIME64_2), hi + lo
 		return -avalanche(hi), avalanche(lo)
 	elseif l <= 240 then
